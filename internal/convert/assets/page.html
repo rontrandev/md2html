@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="{{.CSP}}">
+  <title>{{.Title}}</title>
+  <script>{{.Theme}}</script>
+  <style>{{.CSS}}</style>
+</head>
+<body>
+  <a class="skip" href="#md-to-html-content">Skip to content</a>
+  <header class="page-tools">
+    <a class="document-mark" href="#md-to-html-content">md-to-html</a>
+    <div class="page-actions">{{if .Editor}}
+      <p class="task-editor" role="status" data-token="{{.Editor.Token}}" data-revision="{{.Editor.Revision}}" hidden></p>{{end}}
+      <div class="theme-picker" role="group" aria-label="Color theme" hidden>
+        <button type="button" data-theme-mode="system" aria-label="System theme" title="System theme" aria-pressed="false">
+          <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m9 3-.7 2.5-2.5.7-2.5-.7L1.8 8l1.8 1.8v4.4L1.8 16l1.5 2.5 2.5-.7 2.5.7L9 21h6l.7-2.5 2.5-.7 2.5.7 1.5-2.5-1.8-1.8V9.8L22.2 8l-1.5-2.5-2.5.7-2.5-.7L15 3Z"/><circle cx="12" cy="12" r="3"/></svg>
+        </button>
+        <button type="button" data-theme-mode="light" aria-label="Light theme" title="Light theme" aria-pressed="false">
+          <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg>
+        </button>
+        <button type="button" data-theme-mode="dark" aria-label="Dark theme" title="Dark theme" aria-pressed="false">
+          <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M20.9 13.2A9 9 0 0 1 10.8 3.1 9 9 0 1 0 20.9 13.2Z"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+  <div class="layout">
+    {{if .Entries}}
+    <aside><details class="outline" open><summary>On this page</summary>
+      <nav aria-label="On this page"><ol>{{range .Entries}}<li class="level-{{.Level}}"><a href="#{{.ID}}">{{.Label}}</a></li>{{end}}</ol></nav>
+    </details></aside>
+    {{end}}
+    <main id="md-to-html-content"><article>{{.Article}}</article></main>
+  </div>
+  <script>{{.CodeCopy}}</script>
+  {{if .Diagrams}}<script>{{.Bundle}}</script><script>{{.Script}}</script>{{end}}
+  {{if .Editor}}<script>{{.Tasks}}</script>{{end}}
+</body>
+</html>

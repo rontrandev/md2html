@@ -1,0 +1,17 @@
+{
+  "name": "md-to-html-mermaid-assets",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "dependencies": {
+    "mermaid": "12.4.0"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  }
+}
