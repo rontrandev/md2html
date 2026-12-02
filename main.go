@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"md2html/internal/convert"
+	"github.com/rontrandev/md2html/internal/convert"
 )
 
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr, openBrowser)) }

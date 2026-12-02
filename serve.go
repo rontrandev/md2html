@@ -19,7 +19,7 @@ import (
 	"sync"
 	"time"
 
-	"md2html/internal/convert"
+	"github.com/rontrandev/md2html/internal/convert"
 )
 
 func serveMarkdown(input string, options convert.Options, stdout, stderr io.Writer, browser func(string) error) error {

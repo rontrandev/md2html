@@ -4,10 +4,10 @@ Turn a UTF-8 Markdown file into an HTML page you can open directly in a browser.
 
 ## Install and convert
 
-From the project directory, install with Go 1.25 or newer.
+Install with Go 1.25 or newer.
 
 ```sh
-go install .
+go install github.com/rontrandev/md2html@latest
 md2html notes.md
 ```
 
@@ -54,6 +54,8 @@ Put matching XML tags on their own lines to turn the Markdown between them into 
 Open **XML source** to see the original fragment. To extract the fragments programmatically, parse the HTML and read `textContent` from elements matching `[data-agent-xml]` in document order.
 
 ## Development
+
+From a local checkout, use `go install .` to install your working copy.
 
 ```sh
 go build .
