@@ -19,7 +19,7 @@ md2html --force --no-open notes.md
 md2html --help
 ```
 
-Put options before the input filename. Use `-o` to choose an output path, `--force` to replace an existing output, and `--no-open` to skip opening the browser. The browser tab uses the first level-one heading or the input filename without its extension. Use `--title` to override it.
+Put options before the input filename. Use `-o` to choose an output path, `--force` to replace an existing output, and `--no-open` to skip opening the browser. The browser tab uses the front matter `title`, the first level-one heading, or the input filename without its extension. Use `--title` to override it.
 
 The HTML includes its own styles and scripts, including Mermaid when the document contains diagrams. Relative links and images resolve from the exported file's location. Remote images still load from their original URLs.
 
@@ -36,6 +36,7 @@ Use the HTML export to share a read-only copy or to browse relative files and im
 ## Markdown features
 
 - Tables, strikethrough, autolinks, and task lists follow GitHub Flavored Markdown.
+- YAML front matter (`---` ... `---`) at the start of a file is rendered as an HTML table above the document, and a `title` field sets the browser title unless `--title` is passed.
 - Label fenced code with a language such as `go`, `sql`, or `bash` for syntax highlighting. Use single backticks for inline code and ` ``double backticks`` ` for an inline highlight.
 - An outline links to headings when the document has at least two. Use the theme buttons to pick light, dark, or your system setting.
 - Fenced `mermaid` blocks render in a viewer with zoom, pan, and fit controls. The source stays available if rendering fails or JavaScript is off. Diagram size and edge limits apply. Mermaid configuration directives and YAML configuration are disabled. [Mermaid syntax guide](https://mermaid.js.org/intro/)

@@ -383,6 +383,14 @@ func render(dst io.Writer, source []byte, opts Options, editor *taskEditor) erro
 		return fmt.Errorf("input contains a NUL byte")
 	}
 	source, positions := normalizeMarkdown(source, editor != nil)
+	fm, bodyStart, err := parseFrontMatter(source)
+	if err != nil {
+		return err
+	}
+	source = source[bodyStart:]
+	if positions != nil {
+		positions = positions[bodyStart:]
+	}
 	diagrams := false
 	mark := util.Prioritized(highlightParser{}, 90)
 	inlines := []util.PrioritizedValue{mark}
@@ -460,6 +468,9 @@ func render(dst io.Writer, source []byte, opts Options, editor *taskEditor) erro
 	}
 	title := opts.Title
 	if title == "" {
+		title = fm.title
+	}
+	if title == "" {
 		title = firstTitle
 	}
 	if title == "" {
@@ -498,11 +509,11 @@ func render(dst io.Writer, source []byte, opts Options, editor *taskEditor) erro
 	return tpl.Execute(dst, struct {
 		Title, CSP            string
 		CSS                   template.CSS
-		Article               template.HTML
+		FrontMatter, Article  template.HTML
 		Entries               []entry
 		Diagrams              bool
 		Editor                *taskEditor
 		Theme, Bundle, Script template.JS
 		CodeCopy, Tasks       template.JS
-	}{title, csp, template.CSS(css), template.HTML(article.String()), entries, diagrams, editor, template.JS(theme), template.JS(bundle), template.JS(page), template.JS(codeCopy), template.JS(tasks)})
+	}{title, csp, template.CSS(css), fm.html, template.HTML(article.String()), entries, diagrams, editor, template.JS(theme), template.JS(bundle), template.JS(page), template.JS(codeCopy), template.JS(tasks)})
 }

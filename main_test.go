@@ -86,3 +86,43 @@ func TestOpensPublishedHTML(t *testing.T) {
 		t.Fatalf("browser launched despite --no-open: %v", targets)
 	}
 }
+
+func TestFrontMatterCLI(t *testing.T) {
+	dir := t.TempDir()
+	in := filepath.Join(dir, "doc.md")
+	out := filepath.Join(dir, "doc.html")
+	if err := os.WriteFile(in, []byte("---\ntitle: From YAML\nauthor: Ron\n---\n\n# Heading\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"--no-open", "-o", out, in}, &stdout, &stderr, nil); code != 0 {
+		t.Fatalf("run failed (%d): %s", code, stderr.String())
+	}
+	page, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(page, []byte("<title>From YAML</title>")) || !bytes.Contains(page, []byte(`class="front-matter"`)) {
+		t.Fatalf("unexpected rendered HTML:\n%s", page)
+	}
+
+	if code := run([]string{"--no-open", "--force", "--title", "Override", "-o", out, in}, &stdout, &stderr, nil); code != 0 {
+		t.Fatalf("override run failed (%d): %s", code, stderr.String())
+	}
+	page, err = os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(page, []byte("<title>Override</title>")) {
+		t.Fatalf("expected --title override:\n%s", page)
+	}
+
+	bad := filepath.Join(dir, "bad.md")
+	if err := os.WriteFile(bad, []byte("---\ntitle: [broken\n---\n# Hi\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	stderr.Reset()
+	if code := run([]string{"--no-open", bad}, &stdout, &stderr, nil); code != 1 {
+		t.Fatalf("expected exit code 1 for malformed front matter, got %d", code)
+	}
+}

@@ -90,3 +90,49 @@ func TestMarkdownEditor(t *testing.T) {
 		t.Fatalf("external edit was changed: %q, %v", data, err)
 	}
 }
+
+func TestMarkdownEditorWithFrontMatter(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "notes.md")
+	const original = "\xef\xbb\xbf---\r\ntitle: Task Board\r\nowner: Alice\r\n---\r\n\r\n- [ ] First task\r\n- [x] Second task\r\n"
+	if err := os.WriteFile(path, []byte(original), 0640); err != nil {
+		t.Fatal(err)
+	}
+	editor := &markdownEditor{path: path, host: "127.0.0.1:1234", token: "session-token"}
+	url := "http://" + editor.host
+	page := httptest.NewRecorder()
+	editor.ServeHTTP(page, httptest.NewRequest(http.MethodGet, url+"/", nil))
+	if page.Code != http.StatusOK {
+		t.Fatalf("GET returned %d: %s", page.Code, page.Body)
+	}
+	if !strings.Contains(page.Body.String(), "<title>Task Board</title>") {
+		t.Fatalf("missing front matter title in served HTML")
+	}
+	if !strings.Contains(page.Body.String(), `<table class="front-matter"`) {
+		t.Fatalf("missing front matter table in served HTML")
+	}
+	firstOffset := strings.Index(original, "] First task") - 1
+	if !strings.Contains(page.Body.String(), `data-task-offset="`+strconv.Itoa(firstOffset)+`"`) {
+		t.Fatalf("expected checkbox offset %d in:\n%s", firstOffset, page.Body.String())
+	}
+	body, err := json.Marshal(map[string]any{"offset": firstOffset, "checked": true, "revision": editor.revision})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, url+"/tasks", bytes.NewReader(body))
+	req.Header.Set("Origin", url)
+	req.Header.Set("X-Task-Token", editor.token)
+	req.Header.Set("Content-Type", "application/json")
+	resp := httptest.NewRecorder()
+	editor.ServeHTTP(resp, req)
+	if resp.Code != http.StatusOK {
+		t.Fatalf("POST returned %d: %s", resp.Code, resp.Body)
+	}
+	updated, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := strings.Replace(original, "[ ] First task", "[x] First task", 1)
+	if string(updated) != want {
+		t.Fatalf("got %q, want %q", string(updated), want)
+	}
+}

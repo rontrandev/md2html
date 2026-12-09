@@ -8,4 +8,7 @@ require (
 	golang.org/x/net v0.35.0
 )
 
-require github.com/dlclark/regexp2 v1.11.0 // indirect
+require (
+	github.com/dlclark/regexp2 v1.11.0 // indirect
+	gopkg.in/yaml.v3 v3.0.1 // indirect
+)

@@ -33,7 +33,7 @@
       <nav aria-label="On this page"><ol>{{range .Entries}}<li class="level-{{.Level}}"><a href="#{{.ID}}">{{.Label}}</a></li>{{end}}</ol></nav>
     </details></aside>
     {{end}}
-    <main id="md-to-html-content"><article>{{.Article}}</article></main>
+    <main id="md-to-html-content">{{if .FrontMatter}}{{.FrontMatter}}{{end}}<article>{{.Article}}</article></main>
   </div>
   <script>{{.CodeCopy}}</script>
   {{if .Diagrams}}<script>{{.Bundle}}</script><script>{{.Script}}</script>{{end}}
