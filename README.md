@@ -16,22 +16,33 @@ Make sure your Go binary directory is on your `PATH`. Go installs to `GOBIN` whe
 ```sh
 md2html -o output.html --title "Project notes" notes.md
 md2html --force --no-open notes.md
+md2html --version
+md2html version
 md2html --help
 ```
 
-Put options before the input filename. Use `-o` to choose an output path, `--force` to replace an existing output, and `--no-open` to skip opening the browser. The browser tab uses the front matter `title`, the first level-one heading, or the input filename without its extension. Use `--title` to override it.
+Use `-o`/`--output` to choose an output path, `-f`/`--force` to replace an existing output, and `--no-open` to skip opening the browser. The browser tab uses the front matter `title`, the first level-one heading, or the input filename without its extension. Use `--title` to override it.
 
 The HTML includes its own styles and scripts, including Mermaid when the document contains diagrams. Relative links and images resolve from the exported file's location. Remote images still load from their original URLs.
 
 ## Edit tasks in the browser
 
 ```sh
-md2html --serve notes.md
+md2html serve notes.md
 ```
 
 The command starts a local server for one file and prints its URL. Clicking a task checkbox updates the original Markdown file. Wait for the **Saved to Markdown** message before closing the page. If the file changes in another editor or tab, reload the page before continuing. Press Ctrl+C in the terminal to stop the server.
 
 Use the HTML export to share a read-only copy or to browse relative files and images. The editing server only serves the document.
+
+## Shell completion
+
+Generate shell completions for `bash`, `zsh`, `fish`, or `powershell`:
+
+```sh
+source <(md2html completion zsh)
+md2html completion --help
+```
 
 ## Markdown features
 

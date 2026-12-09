@@ -1,4 +1,4 @@
-package main
+package cmd
 
 import (
 	"bytes"
@@ -16,11 +16,35 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/rontrandev/md2html/internal/convert"
+	"github.com/spf13/cobra"
 )
+
+func newServeCmd(common *commonOptions, browser func(string) error) *cobra.Command {
+	return &cobra.Command{
+		Use:               "serve [flags] INPUT",
+		Short:             "Serve a local page that saves checkbox changes to the Markdown file",
+		Args:              cobra.ExactArgs(1),
+		ValidArgsFunction: completeMarkdownArg,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			input := args[0]
+			stem := strings.TrimSuffix(filepath.Base(input), filepath.Ext(input))
+			options := convert.Options{Title: common.title, FallbackTitle: stem}
+			activeBrowser := browser
+			if common.noOpen {
+				activeBrowser = nil
+			}
+			if err := serveMarkdown(input, options, cmd.OutOrStdout(), cmd.ErrOrStderr(), activeBrowser); err != nil {
+				return runtimeError{err: err}
+			}
+			return nil
+		},
+	}
+}
 
 func serveMarkdown(input string, options convert.Options, stdout, stderr io.Writer, browser func(string) error) error {
 	path, err := filepath.Abs(input)
