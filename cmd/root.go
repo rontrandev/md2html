@@ -69,7 +69,7 @@ func NewRootCmd(browser func(string) error) *cobra.Command {
 		Short:             "Convert a Markdown file to a standalone HTML page",
 		Version:           resolveVersion(),
 		Args:              cobra.ExactArgs(1),
-		ValidArgsFunction: completeMarkdownArg,
+		ValidArgsFunction: completeRootArg,
 		SilenceUsage:      true,
 		SilenceErrors:     true,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -115,4 +115,14 @@ func completeMarkdownArg(_ *cobra.Command, args []string, _ string) ([]string, c
 		return nil, cobra.ShellCompDirectiveNoFileComp
 	}
 	return []string{"md", "markdown"}, cobra.ShellCompDirectiveFilterFileExt
+}
+
+// The root command has subcommands as well as a file argument. A file-extension
+// directive would cause Cobra's shell scripts to interpret subcommand names as
+// extensions, hiding them. Let the shell provide file completion at the root.
+func completeRootArg(_ *cobra.Command, args []string, _ string) ([]string, cobra.ShellCompDirective) {
+	if len(args) > 0 {
+		return nil, cobra.ShellCompDirectiveNoFileComp
+	}
+	return nil, cobra.ShellCompDirectiveDefault
 }

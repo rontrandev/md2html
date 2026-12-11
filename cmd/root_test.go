@@ -272,7 +272,7 @@ func TestCompletion(t *testing.T) {
 		}
 	}
 
-	for _, args := range [][]string{{"__complete", ""}, {"__complete", "serve", ""}} {
+	for _, args := range [][]string{{"__complete", "serve", ""}} {
 		var stdout, stderr bytes.Buffer
 		if code := run(args, &stdout, &stderr, nil); code != 0 {
 			t.Fatalf("run(%v) exited with %d: %s", args, code, stderr.String())
@@ -280,6 +280,18 @@ func TestCompletion(t *testing.T) {
 		out := stdout.String()
 		if !strings.Contains(out, "md\n") || !strings.Contains(out, "markdown\n") || !strings.Contains(out, ":8\n") {
 			t.Fatalf("run(%v) unexpected completion output:\n%s", args, out)
+		}
+	}
+
+	{
+		var stdout, stderr bytes.Buffer
+		if code := run([]string{"__complete", ""}, &stdout, &stderr, nil); code != 0 {
+			t.Fatalf("root completion failed: %s", &stderr)
+		}
+		for _, want := range []string{"serve\t", "update\t", "version\t", ":0\n"} {
+			if !strings.Contains(stdout.String(), want) {
+				t.Fatalf("root completion missing %q:\n%s", want, &stdout)
+			}
 		}
 	}
 
