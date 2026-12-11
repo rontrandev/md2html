@@ -76,6 +76,9 @@ func exportDocuments(input, output, title string, force bool) error {
 				if err != nil {
 					return "", err
 				}
+				if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+					rel = filepath.Join("_external", strings.TrimLeft(strings.TrimPrefix(target, filepath.VolumeName(target)), string(filepath.Separator)))
+				}
 				targetOut := filepath.Join(outputDir, strings.TrimSuffix(rel, filepath.Ext(rel))+".html")
 				if other, exists := byOutput[targetOut]; exists && other != target {
 					return "", fmt.Errorf("inputs %q and %q map to the same output %q", other, target, targetOut)

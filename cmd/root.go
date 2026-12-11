@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -70,6 +71,12 @@ func NewRootCmd(browser func(string) error) *cobra.Command {
 				ext := filepath.Ext(input)
 				out = strings.TrimSuffix(input, ext) + ".html"
 			}
+			if info, err := os.Stat(out); err == nil && info.IsDir() {
+				name := strings.TrimSuffix(filepath.Base(input), filepath.Ext(input)) + ".html"
+				out = filepath.Join(out, name)
+			} else if err != nil && !os.IsNotExist(err) {
+				return runtimeError{err: err}
+			}
 			if err := exportDocuments(input, out, common.title, force); err != nil {
 				return runtimeError{err: err}
 			}
@@ -88,7 +95,7 @@ func NewRootCmd(browser func(string) error) *cobra.Command {
 
 	rootCmd.PersistentFlags().StringVar(&common.title, "title", "", "browser title")
 	rootCmd.PersistentFlags().BoolVar(&common.noOpen, "no-open", false, "do not open the browser automatically")
-	rootCmd.Flags().StringVarP(&out, "output", "o", "", "output path")
+	rootCmd.Flags().StringVarP(&out, "output", "o", "", "output file or existing directory")
 	_ = rootCmd.MarkFlagFilename("output", "html", "htm")
 	rootCmd.Flags().BoolVarP(&force, "force", "f", false, "replace an existing output")
 	rootCmd.AddCommand(newServeCmd(&common, browser), newVersionCmd())

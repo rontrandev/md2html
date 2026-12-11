@@ -346,3 +346,48 @@ func TestLinkedMarkdownExport(t *testing.T) {
 		t.Fatal("root output published despite linked conflict")
 	}
 }
+
+func TestOutputDirectory(t *testing.T) {
+	dir := t.TempDir()
+	source := filepath.Join(dir, "source")
+	dest := filepath.Join(dir, "output")
+	for _, d := range []string{source, dest} {
+		if err := os.MkdirAll(d, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, content := range map[string]string{
+		"source/report.md": "# Report\n\n[child](child.md) [outside](../outside.md)\n",
+		"source/child.md":  "# Child\n\n[report](report.md)\n",
+		"outside.md":       "# Outside\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var stdout, stderr bytes.Buffer
+	var opened string
+	code := run([]string{filepath.Join(source, "report.md"), "-o", dest}, &stdout, &stderr, func(url string) error { opened = url; return nil })
+	if code != 0 {
+		t.Fatalf("export failed: %s", &stderr)
+	}
+	if !strings.HasSuffix(opened, "/output/report.html") {
+		t.Fatalf("browser opened %q", opened)
+	}
+	page, err := os.ReadFile(filepath.Join(dest, "report.html"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`href="child.html"`, `href="_external/`} {
+		if !strings.Contains(string(page), want) {
+			t.Errorf("missing %s", want)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dest, "child.html")); err != nil {
+		t.Fatal(err)
+	}
+	external := filepath.Join(dest, "_external", strings.TrimLeft(filepath.Join(dir, "outside.html"), string(filepath.Separator)))
+	if _, err := os.Stat(external); err != nil {
+		t.Fatal(err)
+	}
+}
