@@ -23,6 +23,8 @@ md2html --help
 
 Use `-o`/`--output` to choose an output path, `-f`/`--force` to replace an existing output, and `--no-open` to skip opening the browser. The browser tab uses the front matter `title`, the first level-one heading, or the input filename without its extension. Use `--title` to override it.
 
+Local links to existing Markdown files are exported recursively, and their links are updated to point to the corresponding HTML files. Cycles are handled automatically; missing Markdown files and external links are left unchanged. With `-o`, linked pages use the same relative paths under the output directory. Existing generated pages require `--force` to replace. The `--title` override applies to the main page.
+
 The HTML includes its own styles and scripts, including Mermaid when the document contains diagrams. Relative links and images resolve from the exported file's location. Remote images still load from their original URLs.
 
 ## Edit tasks in the browser

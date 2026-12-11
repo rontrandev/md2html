@@ -26,7 +26,10 @@ import (
 //go:embed assets/*
 var assets embed.FS
 
-type Options struct{ Title, FallbackTitle string }
+type Options struct {
+	Title, FallbackTitle string
+	RewriteLink          func(string) (string, error)
+}
 type fragment struct {
 	ast.BaseBlock
 	start, end int
@@ -403,6 +406,7 @@ func render(dst io.Writer, source []byte, opts Options, editor *taskEditor) erro
 	entries := []entry{}
 	used := map[string]bool{"md-to-html-content": true}
 	diagramCount := 0
+	var linkErr error
 	var scan func(ast.Node, []byte, int, int)
 	scan = func(document ast.Node, input []byte, base, fragmentStart int) {
 		lastOffset, xmlOffset := fragmentStart, 0
@@ -411,6 +415,14 @@ func render(dst io.Writer, source []byte, opts Options, editor *taskEditor) erro
 				return ast.WalkContinue, nil
 			}
 			switch block := n.(type) {
+			case *ast.Link:
+				if opts.RewriteLink != nil && linkErr == nil {
+					var destination string
+					destination, linkErr = opts.RewriteLink(string(block.Destination))
+					if linkErr == nil {
+						block.Destination = []byte(destination)
+					}
+				}
 			case *fragment:
 				block.document = body.Parser().Parse(text.NewReader(block.body))
 				scan(block.document, block.body, block.bodyStart, block.start)
@@ -436,6 +448,9 @@ func render(dst io.Writer, source []byte, opts Options, editor *taskEditor) erro
 		})
 	}
 	scan(doc, source, 0, -1)
+	if linkErr != nil {
+		return linkErr
+	}
 	firstTitle := ""
 	firstTitleSeen := false
 	_ = ast.Walk(doc, func(n ast.Node, enter bool) (ast.WalkStatus, error) {

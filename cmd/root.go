@@ -4,11 +4,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os"
 	"path/filepath"
 	"strings"
 
-	"github.com/rontrandev/md2html/internal/convert"
 	"github.com/spf13/cobra"
 )
 
@@ -68,65 +66,11 @@ func NewRootCmd(browser func(string) error) *cobra.Command {
 		SilenceErrors:     true,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			input := args[0]
-			stem := strings.TrimSuffix(filepath.Base(input), filepath.Ext(input))
-			options := convert.Options{Title: common.title, FallbackTitle: stem}
-
-			info, err := os.Stat(input)
-			if err != nil {
-				return runtimeError{err: err}
-			}
-			if !info.Mode().IsRegular() {
-				return runtimeError{err: errors.New("input must be a regular file")}
-			}
-			data, err := os.ReadFile(input)
-			if err != nil {
-				return runtimeError{err: err}
-			}
 			if out == "" {
 				ext := filepath.Ext(input)
 				out = strings.TrimSuffix(input, ext) + ".html"
 			}
-			existing, err := os.Lstat(out)
-			if err != nil && !os.IsNotExist(err) {
-				return runtimeError{err: err}
-			}
-			if err == nil {
-				if existing.Mode()&os.ModeSymlink != 0 || !existing.Mode().IsRegular() {
-					return runtimeError{err: errors.New("output must not be a symlink or non-regular file")}
-				}
-				if os.SameFile(info, existing) {
-					return runtimeError{err: errors.New("output aliases input")}
-				}
-				if !force {
-					return runtimeError{err: errors.New("output already exists (use --force to replace it)")}
-				}
-			}
-			f, err := os.CreateTemp(filepath.Dir(out), ".md-to-html-*")
-			if err != nil {
-				return runtimeError{err: err}
-			}
-			defer os.Remove(f.Name())
-			err = convert.Render(f, data, options)
-			if closeErr := f.Close(); err == nil {
-				err = closeErr
-			}
-			if err != nil {
-				return runtimeError{err: err}
-			}
-			// Recheck immediately before replacement to prevent overwriting a newly created symlink or input alias.
-			if force {
-				if current, e := os.Lstat(out); e == nil {
-					if !current.Mode().IsRegular() || os.SameFile(info, current) {
-						return runtimeError{err: errors.New("output must be a regular file distinct from input")}
-					}
-				} else if !os.IsNotExist(e) {
-					return runtimeError{err: e}
-				}
-				err = os.Rename(f.Name(), out)
-			} else {
-				err = os.Link(f.Name(), out)
-			}
-			if err != nil {
+			if err := exportDocuments(input, out, common.title, force); err != nil {
 				return runtimeError{err: err}
 			}
 			if !common.noOpen && browser != nil {

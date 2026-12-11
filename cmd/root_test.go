@@ -294,3 +294,55 @@ func TestCompletion(t *testing.T) {
 		}
 	}
 }
+
+func TestLinkedMarkdownExport(t *testing.T) {
+	dir := t.TempDir()
+	source := filepath.Join(dir, "source")
+	output := filepath.Join(dir, "export", "index.html")
+	if err := os.MkdirAll(filepath.Join(source, "nested"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	files := map[string]string{
+		"root.md":              "# Root\n\n[child](nested/child%20file.md?view=1#part) [missing](missing.md) [web](https://example.com/a.md)\n\n```\n[code](no.md)\n```\n",
+		"nested/child file.md": "# Child\n\n[back](../root.md)\n",
+	}
+	for name, content := range files {
+		if err := os.WriteFile(filepath.Join(source, name), []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.MkdirAll(filepath.Dir(output), 0755); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	args := []string{"--no-open", "-o", output, filepath.Join(source, "root.md")}
+	if code := run(args, &stdout, &stderr, nil); code != 0 {
+		t.Fatalf("export failed: %s", &stderr)
+	}
+	root, err := os.ReadFile(output)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`href="nested/child%20file.html?view=1#part"`, `href="missing.md"`, `href="https://example.com/a.md"`} {
+		if !strings.Contains(string(root), want) {
+			t.Errorf("missing %s", want)
+		}
+	}
+	child, err := os.ReadFile(filepath.Join(dir, "export", "nested", "child file.html"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(child), `href="../index.html"`) {
+		t.Error("back link did not target custom output")
+	}
+	if err := os.Remove(output); err != nil {
+		t.Fatal(err)
+	}
+	stderr.Reset()
+	if code := run(args, &stdout, &stderr, nil); code != 1 {
+		t.Fatalf("expected linked output conflict: %d", code)
+	}
+	if _, err := os.Stat(output); !os.IsNotExist(err) {
+		t.Fatal("root output published despite linked conflict")
+	}
+}
