@@ -4,14 +4,19 @@ Turn a UTF-8 Markdown file into an HTML page you can open directly in a browser.
 
 ## Install and convert
 
-Install with Go 1.25 or newer.
+On macOS or Linux (64-bit Intel or ARM), install the latest release with:
 
 ```sh
-go install github.com/rontrandev/md2html@latest
+curl -fsSL https://raw.githubusercontent.com/rontrandev/md2html/main/install.sh | sh
+```
+
+The installer saves the executable to `~/.local/bin`. Add that directory to your `PATH` if it is not already there. Set `MD2HTML_INSTALL_DIR` before running the script to install elsewhere. The installer verifies the release checksum before replacing an existing executable.
+
+```sh
 md2html notes.md
 ```
 
-Make sure your Go binary directory is on your `PATH`. Go installs to `GOBIN` when set and otherwise uses the `bin` directory under `GOPATH`. Replace `notes.md` with the path to your Markdown file. By default, `notes.md` becomes `notes.html` in the same directory, and the CLI opens it in your default browser.
+Replace `notes.md` with the path to your Markdown file. By default, `notes.md` becomes `notes.html` in the same directory, and the CLI opens it in your default browser.
 
 ```sh
 md2html -o output.html --title "Project notes" notes.md
@@ -27,6 +32,16 @@ Use `-o`/`--output` to choose an output file or an existing output directory, `-
 Local links to existing Markdown files are exported recursively, and their links are updated to point to the corresponding HTML files. Cycles are handled automatically; missing Markdown files and external links are left unchanged. With `-o`, linked pages use the same relative paths under the output directory. Linked files outside the input directory are placed under `_external` within the output directory. Existing generated pages require `--force` to replace. The `--title` override applies to the main page.
 
 The HTML includes its own styles and scripts, including Mermaid when the document contains diagrams. Relative links and images resolve from the exported file's location. Remote images still load from their original URLs.
+
+## Update
+
+When you run a released version, md2html checks GitHub for a newer release and prints a notice if one is available. If the check fails, the command continues normally. Upgrade the current executable with:
+
+```sh
+md2html update
+```
+
+The updater verifies the release checksum before replacing the executable. Updates are available for macOS and Linux on 64-bit Intel and ARM. To install from source instead, use Go 1.25 or newer and run `go install github.com/rontrandev/md2html@latest`.
 
 ## Edit tasks in the browser
 
@@ -77,6 +92,8 @@ go build .
 go test ./...
 go vet ./...
 ```
+
+To publish a release, push a stable version tag such as `v1.0.0`; the GitHub Actions release workflow builds the supported binaries and publishes them with checksums. The install command works after the script and at least one release are published.
 
 The browser bundle is checked in. You only need Node.js 22.12 or newer to rebuild it.
 
