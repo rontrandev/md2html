@@ -91,6 +91,7 @@
   }
 
   function saveIframeScroll(iframe) {
+    if (!iframe || iframe.__md2htmlRestoring) return;
     let win;
     let loc;
     try {
@@ -111,7 +112,11 @@
   function restoreIframeScroll(iframe, pos) {
     if (!pos || (pos.x === 0 && pos.y === 0)) return;
     try {
-      iframe.contentWindow?.scrollTo({ left: pos.x, top: pos.y, behavior: "instant" });
+      const docEl = iframe.contentDocument?.documentElement;
+      const prevBehavior = docEl ? docEl.style.scrollBehavior : "";
+      if (docEl) docEl.style.scrollBehavior = "auto";
+      iframe.contentWindow?.scrollTo(pos.x, pos.y);
+      if (docEl) docEl.style.scrollBehavior = prevBehavior;
     } catch (_) {}
   }
 
@@ -488,6 +493,10 @@
     next.addEventListener("load", () => {
       if (seq !== loadSeq) return;
       const savedPos = scrollKeyToRestore ? state.scrollPositions.get(scrollKeyToRestore) : null;
+      const needsRestore = Boolean(savedPos && (savedPos.x > 0 || savedPos.y > 0));
+      if (needsRestore) {
+        next.__md2htmlRestoring = true;
+      }
       try {
         void next.contentDocument?.documentElement?.offsetHeight;
       } catch (_) {}
@@ -510,36 +519,50 @@
           }
           void next.offsetHeight;
           restoreIframeScroll(next, savedPos);
-          if (savedPos && savedPos.y > 0) {
-            try {
-              const doc = next.contentDocument;
-              const win = next.contentWindow;
-              if (doc?.body && win && doc.querySelector(".diagram")) {
-                const observer = new ResizeObserver(() => {
-                  if (win.scrollY < savedPos.y - 2) {
-                    restoreIframeScroll(next, savedPos);
-                  }
-                });
-                const stop = () => {
-                  observer.disconnect();
-                  clearTimeout(timer);
-                  win.removeEventListener("wheel", stop);
-                  win.removeEventListener("pointerdown", stop);
-                  win.removeEventListener("keydown", stop);
-                };
-                const timer = setTimeout(stop, 1000);
-                observer.observe(doc.body);
-                win.addEventListener("wheel", stop, { passive: true, once: true });
-                win.addEventListener("pointerdown", stop, { passive: true, once: true });
-                win.addEventListener("keydown", stop, { passive: true, once: true });
-              }
-            } catch (_) {}
-          }
           if (!state.editingId) {
             try {
               next.focus({ preventScroll: true });
-              next.contentWindow?.focus();
             } catch (_) {}
+          }
+          if (needsRestore) {
+            try {
+              const doc = next.contentDocument;
+              const win = next.contentWindow;
+              let done = false;
+              let observer = null;
+              let timer = null;
+              const finishRestore = () => {
+                if (done) return;
+                done = true;
+                next.__md2htmlRestoring = false;
+                if (observer) observer.disconnect();
+                if (timer) clearTimeout(timer);
+                if (win) {
+                  win.removeEventListener("wheel", finishRestore);
+                  win.removeEventListener("pointerdown", finishRestore);
+                  win.removeEventListener("keydown", finishRestore);
+                }
+              };
+              const reapply = () => {
+                if (done || next !== viewerEl || !win) return;
+                if (win.scrollY < savedPos.y - 2 || win.scrollX < savedPos.x - 2) {
+                  restoreIframeScroll(next, savedPos);
+                }
+              };
+              doc?.fonts?.ready?.then(reapply).catch(() => {});
+              if (doc?.body && win) {
+                observer = new ResizeObserver(reapply);
+                observer.observe(doc.body);
+                timer = setTimeout(finishRestore, 1000);
+                win.addEventListener("wheel", finishRestore, { passive: true, once: true });
+                win.addEventListener("pointerdown", finishRestore, { passive: true, once: true });
+                win.addEventListener("keydown", finishRestore, { passive: true, once: true });
+              } else {
+                finishRestore();
+              }
+            } catch (_) {
+              next.__md2htmlRestoring = false;
+            }
           }
           navigatingHistory = false;
           attachViewerLinkHandlers(next);
