@@ -1,8 +1,10 @@
 package desktop
 
 import (
+	"archive/zip"
 	"bytes"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -520,5 +522,180 @@ func TestOpenLinkedTabAndAPI(t *testing.T) {
 		if rec.Code != http.StatusNotFound {
 			t.Fatalf("expected 404 for %s, got %d", body, rec.Code)
 		}
+	}
+}
+
+func TestDownloadLinkedHTML(t *testing.T) {
+	dir := t.TempDir()
+	subDir := filepath.Join(dir, "sub")
+	if err := os.MkdirAll(subDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	rootPath := filepath.Join(dir, "root.md")
+	childPath := filepath.Join(dir, "child.md")
+	nestedPath := filepath.Join(subDir, "nested.md")
+
+	rootMD := "# Root\n\n- [Child](child.md#details)\n- [Missing](missing.md)\n- [Ext](https://example.com/a.md)\n"
+	childMD := "# Child\n\n## Details\n\nSee [Nested](sub/nested.md) and [Root](root.md).\n"
+	nestedMD := "# Nested\n\nBack to [Root](../root.md) and [Child](../child.md).\n"
+	for p, content := range map[string]string{
+		rootPath:   rootMD,
+		childPath:  childMD,
+		nestedPath: nestedMD,
+	} {
+		if err := os.WriteFile(p, []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	srv, err := NewServer()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	tab, err := srv.Store.OpenFile(rootPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// CountLinkedDocs includes transitive links and handles cycles.
+	count, err := srv.Store.CountLinkedDocs(tab.ID, "")
+	if err != nil {
+		t.Fatalf("CountLinkedDocs failed: %v", err)
+	}
+	if count != 2 {
+		t.Fatalf("expected 2 linked docs from root, got %d", count)
+	}
+
+	// Render view HTML to register child docID.
+	viewHTML, err := srv.Store.RenderViewHTML(tab.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reLinked := regexp.MustCompile(`href="/api/tabs/` + regexp.QuoteMeta(tab.ID) + `/linked/([^"#]+)`)
+	match := reLinked.FindSubmatch(viewHTML)
+	if match == nil {
+		t.Fatalf("expected linked child URL in view HTML")
+	}
+	childDocID := string(match[1])
+
+	childCount, err := srv.Store.CountLinkedDocs(tab.ID, childDocID)
+	if err != nil {
+		t.Fatalf("CountLinkedDocs(child) failed: %v", err)
+	}
+	if childCount != 2 {
+		t.Fatalf("expected 2 linked docs from child (root + nested), got %d", childCount)
+	}
+
+	// SaveDownloadHTML with includeLinked=false writes only the single page.
+	outSingle := filepath.Join(t.TempDir(), "single.html")
+	written, err := srv.Store.SaveDownloadHTML(tab.ID, "", outSingle, false)
+	if err != nil {
+		t.Fatalf("SaveDownloadHTML(single) failed: %v", err)
+	}
+	if written != 1 {
+		t.Fatalf("expected 1 written file, got %d", written)
+	}
+	singleBytes, err := os.ReadFile(outSingle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(singleBytes, []byte("/api/tabs/")) {
+		t.Fatalf("expected single download not to contain /api/tabs/ URLs")
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(outSingle), "child.html")); !os.IsNotExist(err) {
+		t.Fatalf("expected child.html not to be written when includeLinked=false")
+	}
+
+	// SaveDownloadHTML with includeLinked=true writes root + child + sub/nested with rewritten links.
+	outDir := t.TempDir()
+	outBundle := filepath.Join(outDir, "report.html")
+	written, err = srv.Store.SaveDownloadHTML(tab.ID, "", outBundle, true)
+	if err != nil {
+		t.Fatalf("SaveDownloadHTML(bundle) failed: %v", err)
+	}
+	if written != 3 {
+		t.Fatalf("expected 3 written files, got %d", written)
+	}
+	rootOutBytes, err := os.ReadFile(outBundle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(rootOutBytes, []byte(`href="child.html#details"`)) {
+		t.Fatalf("expected root report.html to link to child.html#details")
+	}
+	if !bytes.Contains(rootOutBytes, []byte(`href="missing.md"`)) || !bytes.Contains(rootOutBytes, []byte(`href="https://example.com/a.md"`)) {
+		t.Fatalf("expected missing and external links to remain unchanged")
+	}
+	childOutBytes, err := os.ReadFile(filepath.Join(outDir, "child.html"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(childOutBytes, []byte(`href="sub/nested.html"`)) || !bytes.Contains(childOutBytes, []byte(`href="report.html"`)) {
+		t.Fatalf("expected child.html to link to sub/nested.html and report.html")
+	}
+	nestedOutBytes, err := os.ReadFile(filepath.Join(outDir, "sub", "nested.html"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(nestedOutBytes, []byte(`href="../report.html"`)) || !bytes.Contains(nestedOutBytes, []byte(`href="../child.html"`)) {
+		t.Fatalf("expected sub/nested.html to link to ../report.html and ../child.html")
+	}
+
+	// HTTP ?download-info=1 returns linkedCount.
+	req := httptest.NewRequest(http.MethodGet, srv.URL()+"api/tabs/"+tab.ID+"/html?download-info=1", nil)
+	req.Host = srv.host
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("download-info failed: %d %s", rec.Code, rec.Body.String())
+	}
+	var info struct {
+		LinkedCount int `json:"linkedCount"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &info); err != nil {
+		t.Fatal(err)
+	}
+	if info.LinkedCount != 2 {
+		t.Fatalf("expected linkedCount=2, got %d", info.LinkedCount)
+	}
+
+	// HTTP ?download=1&linked=1 returns a valid ZIP archive with all 3 HTML pages.
+	req = httptest.NewRequest(http.MethodGet, srv.URL()+"api/tabs/"+tab.ID+"/html?download=1&linked=1", nil)
+	req.Host = srv.host
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Header().Get("Content-Type"), "application/zip") {
+		t.Fatalf("expected zip response, got %d %v", rec.Code, rec.Header())
+	}
+	if !strings.Contains(rec.Header().Get("Content-Disposition"), `filename="root.zip"`) {
+		t.Fatalf("unexpected Content-Disposition: %q", rec.Header().Get("Content-Disposition"))
+	}
+	zr, err := zip.NewReader(bytes.NewReader(rec.Body.Bytes()), int64(rec.Body.Len()))
+	if err != nil {
+		t.Fatalf("invalid zip archive: %v", err)
+	}
+	entries := map[string]string{}
+	for _, f := range zr.File {
+		rc, err := f.Open()
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := io.ReadAll(rc)
+		_ = rc.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		entries[f.Name] = string(b)
+	}
+	if len(entries) != 3 {
+		t.Fatalf("expected 3 zip entries, got %d: %v", len(entries), entries)
+	}
+	if !strings.Contains(entries["root.html"], `href="child.html#details"`) {
+		t.Fatalf("expected root.html in zip to link to child.html#details")
+	}
+	if !strings.Contains(entries["sub/nested.html"], `href="../root.html"`) {
+		t.Fatalf("expected sub/nested.html in zip to link to ../root.html")
 	}
 }

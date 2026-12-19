@@ -13,8 +13,6 @@ extern void runDesktopApp(const char* url, const char* initialActiveID);
 import "C"
 
 import (
-	"os"
-	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -106,8 +104,34 @@ func goOpenLinkedTab(cTabID *C.char, cDocID *C.char) *C.char {
 	return C.CString(tab.ID)
 }
 
+//export goCountLinkedDocs
+func goCountLinkedDocs(cTabID *C.char, cDocID *C.char) C.int {
+	if cTabID == nil {
+		return 0
+	}
+	tabID := C.GoString(cTabID)
+	if tabID == "" {
+		return 0
+	}
+	docID := ""
+	if cDocID != nil {
+		docID = C.GoString(cDocID)
+	}
+	activeSrvMu.RLock()
+	srv := activeSrv
+	activeSrvMu.RUnlock()
+	if srv == nil {
+		return 0
+	}
+	count, err := srv.Store.CountLinkedDocs(tabID, docID)
+	if err != nil {
+		return 0
+	}
+	return C.int(count)
+}
+
 //export goSaveTabHTML
-func goSaveTabHTML(cTabID *C.char, cDocID *C.char, cDestPath *C.char) *C.char {
+func goSaveTabHTML(cTabID *C.char, cDocID *C.char, cDestPath *C.char, cIncludeLinked C.int) *C.char {
 	if cTabID == nil || cDestPath == nil {
 		return C.CString("invalid save arguments")
 	}
@@ -123,35 +147,7 @@ func goSaveTabHTML(cTabID *C.char, cDocID *C.char, cDestPath *C.char) *C.char {
 	if srv == nil {
 		return C.CString("desktop server is not running")
 	}
-	var (
-		htmlBytes []byte
-		err       error
-	)
-	if docID != "" {
-		_, htmlBytes, err = srv.Store.RenderLinkedDownloadHTML(tabID, docID)
-	} else {
-		_, htmlBytes, err = srv.Store.RenderDownloadHTML(tabID)
-	}
-	if err != nil {
-		return C.CString(err.Error())
-	}
-	if err := os.MkdirAll(filepath.Dir(destPath), 0755); err != nil {
-		return C.CString(err.Error())
-	}
-	tmp, err := os.CreateTemp(filepath.Dir(destPath), ".md2html-save-*")
-	if err != nil {
-		return C.CString(err.Error())
-	}
-	tmpName := tmp.Name()
-	_, err = tmp.Write(htmlBytes)
-	if closeErr := tmp.Close(); err == nil {
-		err = closeErr
-	}
-	if err == nil {
-		err = os.Rename(tmpName, destPath)
-	}
-	if err != nil {
-		_ = os.Remove(tmpName)
+	if _, err := srv.Store.SaveDownloadHTML(tabID, docID, destPath, cIncludeLinked != 0); err != nil {
 		return C.CString(err.Error())
 	}
 	return C.CString("")

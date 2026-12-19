@@ -1,6 +1,7 @@
 package desktop
 
 import (
+	"archive/zip"
 	"bytes"
 	"crypto/rand"
 	"crypto/subtle"
@@ -464,6 +465,243 @@ func (s *Store) RenderLinkedViewHTML(tabID, docID string) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
+// ExportedPage represents a rendered standalone HTML page within a multi-page export.
+type ExportedPage struct {
+	RelPath string // slash-separated relative path from the output directory
+	HTML    []byte
+}
+
+func (s *Store) resolveDownloadSource(tabID, docID string) (filePath, customTitle, downloadName string, err error) {
+	if docID != "" {
+		resolved, ok := s.resolveLinkedFile(tabID, docID)
+		if !ok {
+			return "", "", "", errors.New("linked document not found")
+		}
+		return resolved, "", downloadFilename(filepath.Base(resolved)), nil
+	}
+	tab, ok := s.Get(tabID)
+	if !ok {
+		return "", "", "", errors.New("tab not found")
+	}
+	if tab.Name != tab.DefaultName {
+		customTitle = stripMarkdownExt(tab.Name)
+	}
+	return tab.Path, customTitle, downloadFilename(tab.Name), nil
+}
+
+func resolveLocalMarkdownTarget(currentFilePath, destination string) (string, *url.URL, bool) {
+	u, err := url.Parse(destination)
+	if err != nil || u.IsAbs() || u.Host != "" || u.Path == "" || strings.HasPrefix(u.Path, "/") {
+		return "", nil, false
+	}
+	if !isMarkdownExt(filepath.Ext(u.Path)) {
+		return "", nil, false
+	}
+	target := filepath.Clean(filepath.Join(filepath.Dir(currentFilePath), filepath.FromSlash(u.Path)))
+	info, err := os.Stat(target)
+	if err != nil || !info.Mode().IsRegular() {
+		return "", nil, false
+	}
+	resolved, err := filepath.EvalSymlinks(target)
+	if err != nil {
+		resolved = target
+	}
+	return resolved, u, true
+}
+
+// CountLinkedDocs returns the number of distinct reachable local Markdown files
+// linked from the given tab or linked document (excluding the starting document itself).
+func (s *Store) CountLinkedDocs(tabID, docID string) (int, error) {
+	filePath, _, _, err := s.resolveDownloadSource(tabID, docID)
+	if err != nil {
+		return 0, err
+	}
+	if filePath == "" {
+		return 0, nil
+	}
+	if resolved, err := filepath.EvalSymlinks(filePath); err == nil {
+		filePath = resolved
+	}
+	queue := []string{filePath}
+	visited := map[string]bool{filePath: true}
+	for i := 0; i < len(queue); i++ {
+		cur := queue[i]
+		data, err := os.ReadFile(cur)
+		if err != nil {
+			continue
+		}
+		opts := convert.Options{
+			FallbackTitle: stripMarkdownExt(filepath.Base(cur)),
+			MermaidURL:    viewerMermaidURL,
+			RewriteLink: func(destination string) (string, error) {
+				target, _, ok := resolveLocalMarkdownTarget(cur, destination)
+				if !ok {
+					return destination, nil
+				}
+				if !visited[target] {
+					visited[target] = true
+					queue = append(queue, target)
+				}
+				return destination, nil
+			},
+		}
+		_ = convert.Render(io.Discard, data, opts)
+	}
+	return len(visited) - 1, nil
+}
+
+// RenderDownloadBundle renders the starting document and all transitively linked
+// local Markdown files as standalone HTML pages with relative .html links.
+func (s *Store) RenderDownloadBundle(tabID, docID, rootFilename string) ([]ExportedPage, error) {
+	filePath, customTitle, downloadName, err := s.resolveDownloadSource(tabID, docID)
+	if err != nil {
+		return nil, err
+	}
+	if filePath == "" {
+		name, htmlBytes, err := s.RenderDownloadHTML(tabID)
+		if err != nil {
+			return nil, err
+		}
+		if rootFilename != "" {
+			name = filepath.Base(rootFilename)
+		}
+		return []ExportedPage{{RelPath: filepath.ToSlash(name), HTML: htmlBytes}}, nil
+	}
+	if resolved, err := filepath.EvalSymlinks(filePath); err == nil {
+		filePath = resolved
+	}
+	rootName := downloadName
+	if strings.TrimSpace(rootFilename) != "" {
+		rootName = filepath.Base(rootFilename)
+	}
+
+	type bundlePage struct {
+		input   string
+		relPath string
+		html    []byte
+	}
+	inputDir := filepath.Dir(filePath)
+	pages := []*bundlePage{{input: filePath, relPath: filepath.ToSlash(rootName)}}
+	byInput := map[string]*bundlePage{filePath: pages[0]}
+	byOutput := map[string]string{filepath.ToSlash(rootName): filePath}
+
+	for i := 0; i < len(pages); i++ {
+		page := pages[i]
+		data, err := os.ReadFile(page.input)
+		if err != nil {
+			return nil, err
+		}
+		opts := convert.Options{
+			FallbackTitle: stripMarkdownExt(filepath.Base(page.input)),
+		}
+		if i == 0 && customTitle != "" {
+			opts.Title = customTitle
+		}
+		opts.RewriteLink = func(destination string) (string, error) {
+			target, u, ok := resolveLocalMarkdownTarget(page.input, destination)
+			if !ok {
+				return destination, nil
+			}
+			next := byInput[target]
+			if next == nil {
+				rel, err := filepath.Rel(inputDir, target)
+				if err != nil {
+					return "", err
+				}
+				if rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+					rel = filepath.Join("_external", strings.TrimLeft(strings.TrimPrefix(target, filepath.VolumeName(target)), string(filepath.Separator)))
+				}
+				targetRel := filepath.ToSlash(strings.TrimSuffix(rel, filepath.Ext(rel)) + ".html")
+				if other, exists := byOutput[targetRel]; exists && other != target {
+					return "", fmt.Errorf("inputs %q and %q map to the same output %q", other, target, targetRel)
+				}
+				next = &bundlePage{input: target, relPath: targetRel}
+				pages = append(pages, next)
+				byInput[target] = next
+				byOutput[targetRel] = target
+			}
+			rel, err := filepath.Rel(filepath.Dir(filepath.FromSlash(page.relPath)), filepath.FromSlash(next.relPath))
+			if err != nil {
+				return "", err
+			}
+			u.Path = filepath.ToSlash(rel)
+			u.RawPath = ""
+			return u.String(), nil
+		}
+		var buf bytes.Buffer
+		if err := convert.Render(&buf, data, opts); err != nil {
+			return nil, fmt.Errorf("%s: %w", page.input, err)
+		}
+		page.html = buf.Bytes()
+	}
+
+	out := make([]ExportedPage, len(pages))
+	for i, page := range pages {
+		out[i] = ExportedPage{RelPath: page.relPath, HTML: page.html}
+	}
+	return out, nil
+}
+
+func writeFileAtomic(destPath string, data []byte) error {
+	dir := filepath.Dir(destPath)
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".md2html-save-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	_, err = tmp.Write(data)
+	if closeErr := tmp.Close(); err == nil {
+		err = closeErr
+	}
+	if err == nil {
+		err = os.Rename(tmpName, destPath)
+	}
+	if err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	return nil
+}
+
+// SaveDownloadHTML writes either a single standalone HTML file or the root page
+// plus all transitively linked Markdown pages to disk relative to destPath.
+func (s *Store) SaveDownloadHTML(tabID, docID, destPath string, includeLinked bool) (int, error) {
+	if !includeLinked {
+		var (
+			htmlBytes []byte
+			err       error
+		)
+		if docID != "" {
+			_, htmlBytes, err = s.RenderLinkedDownloadHTML(tabID, docID)
+		} else {
+			_, htmlBytes, err = s.RenderDownloadHTML(tabID)
+		}
+		if err != nil {
+			return 0, err
+		}
+		if err := writeFileAtomic(destPath, htmlBytes); err != nil {
+			return 0, err
+		}
+		return 1, nil
+	}
+
+	pages, err := s.RenderDownloadBundle(tabID, docID, filepath.Base(destPath))
+	if err != nil {
+		return 0, err
+	}
+	outDir := filepath.Dir(destPath)
+	for _, page := range pages {
+		outPath := filepath.Join(outDir, filepath.FromSlash(page.RelPath))
+		if err := writeFileAtomic(outPath, page.HTML); err != nil {
+			return 0, err
+		}
+	}
+	return len(pages), nil
+}
+
 // RenderLinkedDownloadHTML returns a sanitized .html filename and standalone HTML bytes for a linked document.
 func (s *Store) RenderLinkedDownloadHTML(tabID, docID string) (string, []byte, error) {
 	resolved, ok := s.resolveLinkedFile(tabID, docID)
@@ -888,7 +1126,20 @@ func (s *Server) handleTabRoute(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
+		if r.URL.Query().Get("download-info") == "1" {
+			count, err := s.Store.CountLinkedDocs(id, "")
+			if err != nil {
+				http.NotFound(w, r)
+				return
+			}
+			s.writeJSON(w, http.StatusOK, map[string]int{"linkedCount": count})
+			return
+		}
 		if r.URL.Query().Get("download") == "1" {
+			if r.URL.Query().Get("linked") == "1" {
+				s.serveDownloadBundleZip(w, r, id, "")
+				return
+			}
 			filename, htmlBytes, err := s.Store.RenderDownloadHTML(id)
 			if err != nil {
 				http.NotFound(w, r)
@@ -929,7 +1180,20 @@ func (s *Server) handleTabRoute(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		}
+		if r.URL.Query().Get("download-info") == "1" {
+			count, err := s.Store.CountLinkedDocs(id, docID)
+			if err != nil {
+				http.NotFound(w, r)
+				return
+			}
+			s.writeJSON(w, http.StatusOK, map[string]int{"linkedCount": count})
+			return
+		}
 		if r.URL.Query().Get("download") == "1" {
+			if r.URL.Query().Get("linked") == "1" {
+				s.serveDownloadBundleZip(w, r, id, docID)
+				return
+			}
 			filename, htmlBytes, err := s.Store.RenderLinkedDownloadHTML(id, docID)
 			if err != nil {
 				http.NotFound(w, r)
@@ -950,4 +1214,43 @@ func (s *Server) handleTabRoute(w http.ResponseWriter, r *http.Request) {
 	default:
 		http.NotFound(w, r)
 	}
+}
+
+func (s *Server) serveDownloadBundleZip(w http.ResponseWriter, r *http.Request, tabID, docID string) {
+	_, _, rootFilename, err := s.Store.resolveDownloadSource(tabID, docID)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	pages, err := s.Store.RenderDownloadBundle(tabID, docID, rootFilename)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for _, page := range pages {
+		fw, err := zw.Create(page.RelPath)
+		if err != nil {
+			_ = zw.Close()
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		if _, err := fw.Write(page.HTML); err != nil {
+			_ = zw.Close()
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+	}
+	if err := zw.Close(); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	stem := strings.TrimSuffix(rootFilename, filepath.Ext(rootFilename))
+	if stem == "" {
+		stem = "document"
+	}
+	w.Header().Set("Content-Type", "application/zip")
+	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", stem+".zip"))
+	_, _ = w.Write(buf.Bytes())
 }

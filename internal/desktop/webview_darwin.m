@@ -7,7 +7,8 @@
 
 extern char* goOpenFile(const char* path);
 extern char* goOpenLinkedTab(const char* tabID, const char* docID);
-extern char* goSaveTabHTML(const char* tabID, const char* docID, const char* destPath);
+extern int goCountLinkedDocs(const char* tabID, const char* docID);
+extern char* goSaveTabHTML(const char* tabID, const char* docID, const char* destPath, int includeLinked);
 
 static NSString* jsEscapeString(NSString* str) {
     if (!str) return @"\"\"";
@@ -238,21 +239,55 @@ static NSArray<NSString*>* markdownPathsFromPasteboard(NSPasteboard* pb) {
     }];
 }
 
-- (void)showSavePanelForTab:(NSString*)tabID docID:(NSString*)docID filename:(NSString*)filename {
+- (void)promptAndSaveTab:(NSString*)tabID docID:(NSString*)docID filename:(NSString*)filename {
+    int linkedCount = goCountLinkedDocs(tabID.UTF8String, (docID ?: @"").UTF8String);
+    if (linkedCount <= 0) {
+        [self showSavePanelForTab:tabID docID:docID filename:filename includeLinked:NO linkedCount:0];
+        return;
+    }
+
+    NSAlert* alert = [[NSAlert alloc] init];
+    alert.alertStyle = NSAlertStyleInformational;
+    alert.messageText = @"Download linked HTML pages too?";
+    NSString* noun = linkedCount == 1 ? @"Markdown file" : @"Markdown files";
+    alert.informativeText = [NSString stringWithFormat:@"This document links to %d %@. Do you want to download all linked HTML pages as well? Links between exported pages will be updated.", linkedCount, noun];
+    [alert addButtonWithTitle:[NSString stringWithFormat:@"Download All (%d Pages)", linkedCount + 1]];
+    [alert addButtonWithTitle:@"This Page Only"];
+    [alert addButtonWithTitle:@"Cancel"];
+    [alert beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response) {
+        if (response == NSAlertFirstButtonReturn) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [self showSavePanelForTab:tabID docID:docID filename:filename includeLinked:YES linkedCount:linkedCount];
+            });
+        } else if (response == NSAlertSecondButtonReturn) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [self showSavePanelForTab:tabID docID:docID filename:filename includeLinked:NO linkedCount:0];
+            });
+        }
+    }];
+}
+
+- (void)showSavePanelForTab:(NSString*)tabID docID:(NSString*)docID filename:(NSString*)filename includeLinked:(BOOL)includeLinked linkedCount:(int)linkedCount {
     NSSavePanel* panel = [NSSavePanel savePanel];
-    panel.title = @"Download HTML";
+    panel.title = includeLinked ? @"Download HTML and Linked Pages" : @"Download HTML";
     panel.nameFieldStringValue = filename.length > 0 ? filename : @"document.html";
     panel.allowedContentTypes = @[UTTypeHTML];
     panel.canCreateDirectories = YES;
     [panel beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response) {
         if (response != NSModalResponseOK || !panel.URL.isFileURL) return;
-        char* errPtr = goSaveTabHTML(tabID.UTF8String, (docID ?: @"").UTF8String, panel.URL.path.UTF8String);
+        char* errPtr = goSaveTabHTML(tabID.UTF8String, (docID ?: @"").UTF8String, panel.URL.path.UTF8String, includeLinked ? 1 : 0);
         NSString* errMsg = errPtr ? [NSString stringWithUTF8String:errPtr] : @"";
         if (errPtr) free(errPtr);
         if (errMsg.length > 0) {
             [self evalJS:[NSString stringWithFormat:@"window.__md2htmlToast && window.__md2htmlToast(%@);", jsEscapeString([@"Save failed: " stringByAppendingString:errMsg])]];
         } else {
-            NSString* msg = [NSString stringWithFormat:@"Saved %@", panel.URL.lastPathComponent];
+            NSString* msg;
+            if (includeLinked && linkedCount > 0) {
+                NSString* noun = linkedCount == 1 ? @"page" : @"pages";
+                msg = [NSString stringWithFormat:@"Saved %@ and %d linked %@", panel.URL.lastPathComponent, linkedCount, noun];
+            } else {
+                msg = [NSString stringWithFormat:@"Saved %@", panel.URL.lastPathComponent];
+            }
             [self evalJS:[NSString stringWithFormat:@"window.__md2htmlToast && window.__md2htmlToast(%@);", jsEscapeString(msg)]];
         }
     }];
@@ -415,7 +450,7 @@ decidePolicyForNavigationAction:(WKNavigationAction*)navigationAction
         NSString* docID = [body[@"docId"] isKindOfClass:[NSString class]] ? body[@"docId"] : @"";
         NSString* filename = [body[@"filename"] isKindOfClass:[NSString class]] ? body[@"filename"] : @"document.html";
         if (tabID.length > 0) {
-            [self showSavePanelForTab:tabID docID:docID filename:filename];
+            [self promptAndSaveTab:tabID docID:docID filename:filename];
         }
     }
 }

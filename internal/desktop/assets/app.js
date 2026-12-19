@@ -671,7 +671,7 @@
     fileInputEl.click();
   }
 
-  function downloadActiveHTML() {
+  async function downloadActiveHTML() {
     const active = getActiveTab();
     if (!active) return;
     const entry = getCurrentEntry(active);
@@ -688,13 +688,28 @@
       });
       return;
     }
+    const baseURL = docId
+      ? `/api/tabs/${encodeURIComponent(active.id)}/linked/${encodeURIComponent(docId)}`
+      : `/api/tabs/${encodeURIComponent(active.id)}/html`;
+    let includeLinked = false;
+    try {
+      const info = await api(`${baseURL}?download-info=1`);
+      const count = info?.linkedCount || 0;
+      if (count > 0) {
+        const noun = count === 1 ? "Markdown file" : "Markdown files";
+        includeLinked = window.confirm(
+          `This document links to ${count} ${noun}.\n\nClick OK to download all ${count + 1} HTML pages as a ZIP archive, or Cancel to download this page only.`
+        );
+      }
+    } catch (_) {}
     const a = document.createElement("a");
-    if (docId) {
-      a.href = `/api/tabs/${encodeURIComponent(active.id)}/linked/${encodeURIComponent(docId)}?download=1`;
+    if (includeLinked) {
+      a.href = `${baseURL}?download=1&linked=1`;
+      a.download = filename.replace(/\.html$/i, "") + ".zip";
     } else {
-      a.href = `/api/tabs/${encodeURIComponent(active.id)}/html?download=1`;
+      a.href = `${baseURL}?download=1`;
+      a.download = filename;
     }
-    a.download = filename;
     document.body.appendChild(a);
     a.click();
     a.remove();
