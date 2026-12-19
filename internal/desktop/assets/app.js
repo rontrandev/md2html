@@ -7,6 +7,7 @@
     versions: new Map(),
     nav: new Map(),
     linkMeta: new Map(),
+    scrollPositions: new Map(),
   };
 
   let navigatingHistory = false;
@@ -83,6 +84,35 @@
 
   function versionKey(tabId, docId) {
     return docId ? `${tabId}:${docId}` : tabId;
+  }
+
+  function scrollKey(tabId, docId) {
+    return docId ? `${tabId}:${docId}` : tabId;
+  }
+
+  function saveIframeScroll(iframe) {
+    let win;
+    let loc;
+    try {
+      win = iframe?.contentWindow;
+      loc = win?.location;
+    } catch (_) {
+      return;
+    }
+    if (!win || !loc) return;
+    const parsed = parseViewerLocation(loc.pathname || "");
+    if (!parsed) return;
+    state.scrollPositions.set(scrollKey(parsed.tabId, parsed.docId), {
+      x: win.scrollX || 0,
+      y: win.scrollY || 0,
+    });
+  }
+
+  function restoreIframeScroll(iframe, pos) {
+    if (!pos || (pos.x === 0 && pos.y === 0)) return;
+    try {
+      iframe.contentWindow?.scrollTo({ left: pos.x, top: pos.y, behavior: "instant" });
+    } catch (_) {}
   }
 
   function buildEntryURL(tab, entry, version) {
@@ -173,6 +203,9 @@
 
   function applyTabHash(tabId, hash) {
     const nextHash = hash || "";
+    if (nextHash) {
+      state.scrollPositions.delete(scrollKey(tabId, ""));
+    }
     const nav = getTabNav(tabId);
     const cur = nav.entries[nav.index] || { docId: "", hash: "" };
     if (nav.entries.length === 1 && cur.docId === "" && cur.hash === "") {
@@ -186,6 +219,7 @@
 
   async function openLinkInNewTab(tabId, docId, hash) {
     try {
+      saveIframeScroll(viewerEl);
       const res = await api("/api/tabs/open-link", {
         method: "POST",
         body: JSON.stringify({ tabId, docId: docId || "" }),
@@ -236,6 +270,9 @@
 
     doc.addEventListener("click", handleNewTabClick);
     doc.addEventListener("auxclick", handleNewTabClick);
+    try {
+      iframe.contentWindow?.addEventListener("scroll", () => saveIframeScroll(iframe), { passive: true });
+    } catch (_) {}
   }
 
   function handleViewerNavigation(iframe) {
@@ -418,7 +455,7 @@
     stagingViewerEl = null;
   }
 
-  function setViewerSrc(targetSrc) {
+  function setViewerSrc(targetSrc, scrollKeyToRestore) {
     if (!targetSrc) {
       loadSeq++;
       discardStagingViewer();
@@ -450,9 +487,11 @@
     next.dataset.src = targetSrc;
     next.addEventListener("load", () => {
       if (seq !== loadSeq) return;
+      const savedPos = scrollKeyToRestore ? state.scrollPositions.get(scrollKeyToRestore) : null;
       try {
         void next.contentDocument?.documentElement?.offsetHeight;
       } catch (_) {}
+      restoreIframeScroll(next, savedPos);
       requestAnimationFrame(() => {
         if (seq !== loadSeq) return;
         requestAnimationFrame(() => {
@@ -470,6 +509,32 @@
             prev.remove();
           }
           void next.offsetHeight;
+          restoreIframeScroll(next, savedPos);
+          if (savedPos && savedPos.y > 0) {
+            try {
+              const doc = next.contentDocument;
+              const win = next.contentWindow;
+              if (doc?.body && win && doc.querySelector(".diagram")) {
+                const observer = new ResizeObserver(() => {
+                  if (win.scrollY < savedPos.y - 2) {
+                    restoreIframeScroll(next, savedPos);
+                  }
+                });
+                const stop = () => {
+                  observer.disconnect();
+                  clearTimeout(timer);
+                  win.removeEventListener("wheel", stop);
+                  win.removeEventListener("pointerdown", stop);
+                  win.removeEventListener("keydown", stop);
+                };
+                const timer = setTimeout(stop, 1000);
+                observer.observe(doc.body);
+                win.addEventListener("wheel", stop, { passive: true, once: true });
+                win.addEventListener("pointerdown", stop, { passive: true, once: true });
+                win.addEventListener("keydown", stop, { passive: true, once: true });
+              }
+            } catch (_) {}
+          }
           if (!state.editingId) {
             try {
               next.focus({ preventScroll: true });
@@ -499,7 +564,7 @@
     const entry = getCurrentEntry(active);
     const version = state.versions.get(versionKey(active.id, entry.docId)) || active.updatedAt || "";
     const targetSrc = buildEntryURL(active, entry, version);
-    setViewerSrc(targetSrc);
+    setViewerSrc(targetSrc, scrollKey(active.id, entry.docId));
   }
 
   function render() {
@@ -514,6 +579,7 @@
         const nav = getTabNav(active.id);
         const cur = nav.entries[nav.index] || { docId: "", hash: "" };
         if (cur.docId !== "") {
+          saveIframeScroll(viewerEl);
           nav.entries = nav.entries.slice(0, nav.index + 1);
           nav.entries.push({ docId: "", hash: "" });
           nav.index = nav.entries.length - 1;
@@ -522,6 +588,7 @@
       }
       return;
     }
+    saveIframeScroll(viewerEl);
     state.activeId = id;
     render();
   }
@@ -532,6 +599,7 @@
     const nav = getTabNav(active.id);
     const nextIndex = nav.index + delta;
     if (nextIndex < 0 || nextIndex >= nav.entries.length) return;
+    saveIframeScroll(viewerEl);
     nav.index = nextIndex;
     navigatingHistory = true;
     renderMain();
@@ -553,6 +621,12 @@
       state.activeId = res.activeId || "";
       state.versions.delete(targetId);
       state.nav.delete(targetId);
+      state.scrollPositions.delete(targetId);
+      for (const key of state.scrollPositions.keys()) {
+        if (key.startsWith(`${targetId}:`)) {
+          state.scrollPositions.delete(key);
+        }
+      }
       render();
     } catch (err) {
       showToast(`Close failed: ${err.message}`);
@@ -562,6 +636,7 @@
   async function reloadActive() {
     const active = getActiveTab();
     if (!active) return;
+    saveIframeScroll(viewerEl);
     const entry = getCurrentEntry(active);
     if (entry.docId) {
       state.versions.set(versionKey(active.id, entry.docId), String(Date.now()));
@@ -627,6 +702,7 @@
 
   async function refresh(preferredActiveId, preferredHash) {
     try {
+      saveIframeScroll(viewerEl);
       const prevMap = new Map(state.tabs.map((t) => [t.id, t.updatedAt]));
       const data = await api("/api/tabs");
       state.tabs = data.tabs || [];
