@@ -5,7 +5,11 @@
     activeId: "",
     editingId: "",
     versions: new Map(),
+    nav: new Map(),
+    linkMeta: new Map(),
   };
+
+  let navigatingHistory = false;
 
   const tabListEl = document.getElementById("tab-list");
   const viewerWrapEl = document.querySelector(".viewer-wrap");
@@ -13,6 +17,9 @@
   let stagingViewerEl = null;
   let loadSeq = 0;
   const emptyEl = document.getElementById("empty-state");
+  const toolbarNavEl = document.getElementById("toolbar-nav");
+  const btnBackEl = document.getElementById("btn-back");
+  const btnForwardEl = document.getElementById("btn-forward");
   const activeTitleEl = document.getElementById("active-title");
   const activePathEl = document.getElementById("active-path");
   const toolbarActionsEl = document.getElementById("toolbar-actions");
@@ -54,6 +61,150 @@
 
   function getActiveTab() {
     return state.tabs.find((t) => t.id === state.activeId) || null;
+  }
+
+  function getTabNav(tabId) {
+    let nav = state.nav.get(tabId);
+    if (!nav) {
+      nav = { entries: [{ docId: "", hash: "" }], index: 0 };
+      state.nav.set(tabId, nav);
+    }
+    return nav;
+  }
+
+  function getCurrentEntry(tab) {
+    const nav = getTabNav(tab.id);
+    return nav.entries[nav.index] || { docId: "", hash: "" };
+  }
+
+  function getLinkMeta(tabId, docId) {
+    return state.linkMeta.get(`${tabId}:${docId}`) || null;
+  }
+
+  function versionKey(tabId, docId) {
+    return docId ? `${tabId}:${docId}` : tabId;
+  }
+
+  function buildEntryURL(tab, entry, version) {
+    const encodedTab = encodeURIComponent(tab.id);
+    const encodedVer = encodeURIComponent(version || "");
+    const hash = entry.hash || "";
+    if (entry.docId) {
+      return `/api/tabs/${encodedTab}/linked/${encodeURIComponent(entry.docId)}?v=${encodedVer}${hash}`;
+    }
+    return `/api/tabs/${encodedTab}/html?v=${encodedVer}${hash}`;
+  }
+
+  function parseViewerLocation(pathname) {
+    const linkedMatch = pathname.match(/^\/api\/tabs\/([^/]+)\/linked\/([^/]+)$/);
+    if (linkedMatch) {
+      return {
+        tabId: decodeURIComponent(linkedMatch[1]),
+        docId: decodeURIComponent(linkedMatch[2]),
+      };
+    }
+    const rootMatch = pathname.match(/^\/api\/tabs\/([^/]+)\/html$/);
+    if (rootMatch) {
+      return {
+        tabId: decodeURIComponent(rootMatch[1]),
+        docId: "",
+      };
+    }
+    return null;
+  }
+
+  async function ensureLinkMeta(tabId, docId) {
+    if (!docId || getLinkMeta(tabId, docId)) return;
+    try {
+      const meta = await api(`/api/tabs/${encodeURIComponent(tabId)}/linked/${encodeURIComponent(docId)}?meta=1`);
+      state.linkMeta.set(`${tabId}:${docId}`, {
+        name: meta.name || "",
+        path: meta.path || "",
+      });
+      const active = getActiveTab();
+      if (active && active.id === tabId && getCurrentEntry(active).docId === docId) {
+        updateToolbar(active);
+      }
+    } catch (_) {}
+  }
+
+  function updateToolbar(active) {
+    if (!active) {
+      toolbarNavEl.hidden = true;
+      btnBackEl.disabled = true;
+      btnForwardEl.disabled = true;
+      activeTitleEl.textContent = "No document open";
+      activePathEl.textContent = "";
+      toolbarActionsEl.hidden = true;
+      emptyEl.hidden = false;
+      document.title = "md2html";
+      return;
+    }
+
+    const nav = getTabNav(active.id);
+    const entry = nav.entries[nav.index] || { docId: "", hash: "" };
+    toolbarNavEl.hidden = nav.entries.length <= 1;
+    btnBackEl.disabled = nav.index <= 0;
+    btnForwardEl.disabled = nav.index >= nav.entries.length - 1;
+
+    if (entry.docId) {
+      const meta = getLinkMeta(active.id, entry.docId);
+      let title = meta?.name || "";
+      if (!title) {
+        try {
+          title = viewerEl.contentDocument?.title || "";
+        } catch (_) {}
+      }
+      if (!title) title = "Linked document";
+      activeTitleEl.textContent = title;
+      activePathEl.textContent = meta?.path || "";
+      activePathEl.title = meta?.path || title;
+      document.title = `${title} — md2html`;
+    } else {
+      activeTitleEl.textContent = active.name;
+      activePathEl.textContent = active.path || active.defaultName;
+      activePathEl.title = active.path || active.defaultName;
+      document.title = `${active.name} — md2html`;
+    }
+
+    toolbarActionsEl.hidden = false;
+    emptyEl.hidden = true;
+  }
+
+  function handleViewerNavigation(iframe) {
+    if (iframe !== viewerEl) return;
+    let loc;
+    try {
+      loc = iframe.contentWindow?.location;
+    } catch (_) {
+      return;
+    }
+    if (!loc) return;
+    const parsed = parseViewerLocation(loc.pathname || "");
+    if (!parsed) return;
+
+    iframe.dataset.src = (loc.pathname || "") + (loc.search || "") + (loc.hash || "");
+
+    const nav = getTabNav(parsed.tabId);
+    const cur = nav.entries[nav.index] || { docId: "", hash: "" };
+    const nextHash = loc.hash || "";
+
+    if (navigatingHistory) {
+      navigatingHistory = false;
+    } else if (parsed.docId !== cur.docId || nextHash !== cur.hash) {
+      nav.entries = nav.entries.slice(0, nav.index + 1);
+      nav.entries.push({ docId: parsed.docId, hash: nextHash });
+      nav.index = nav.entries.length - 1;
+    }
+
+    if (parsed.docId) {
+      ensureLinkMeta(parsed.tabId, parsed.docId);
+    }
+
+    const active = getActiveTab();
+    if (active && active.id === parsed.tabId) {
+      updateToolbar(active);
+    }
   }
 
   function downloadFilename(tabName) {
@@ -252,6 +403,8 @@
               prev.remove();
             });
           }
+          navigatingHistory = false;
+          next.addEventListener("load", () => handleViewerNavigation(next));
         });
       });
     }, { once: true });
@@ -263,25 +416,15 @@
 
   function renderMain() {
     const active = getActiveTab();
+    updateToolbar(active);
     if (!active) {
-      activeTitleEl.textContent = "No document open";
-      activePathEl.textContent = "";
-      toolbarActionsEl.hidden = true;
-      emptyEl.hidden = false;
       setViewerSrc("");
-      document.title = "md2html";
       return;
     }
 
-    activeTitleEl.textContent = active.name;
-    activePathEl.textContent = active.path || active.defaultName;
-    activePathEl.title = active.path || active.defaultName;
-    toolbarActionsEl.hidden = false;
-    emptyEl.hidden = true;
-    document.title = `${active.name} — md2html`;
-
-    const version = state.versions.get(active.id) || active.updatedAt || "";
-    const targetSrc = `/api/tabs/${encodeURIComponent(active.id)}/html?v=${encodeURIComponent(version)}`;
+    const entry = getCurrentEntry(active);
+    const version = state.versions.get(versionKey(active.id, entry.docId)) || active.updatedAt || "";
+    const targetSrc = buildEntryURL(active, entry, version);
     setViewerSrc(targetSrc);
   }
 
@@ -291,9 +434,33 @@
   }
 
   function selectTab(id) {
-    if (state.activeId === id) return;
+    if (state.activeId === id) {
+      const active = getActiveTab();
+      if (active) {
+        const nav = getTabNav(active.id);
+        const cur = nav.entries[nav.index] || { docId: "", hash: "" };
+        if (cur.docId !== "") {
+          nav.entries = nav.entries.slice(0, nav.index + 1);
+          nav.entries.push({ docId: "", hash: "" });
+          nav.index = nav.entries.length - 1;
+          render();
+        }
+      }
+      return;
+    }
     state.activeId = id;
     render();
+  }
+
+  function navigateHistory(delta) {
+    const active = getActiveTab();
+    if (!active) return;
+    const nav = getTabNav(active.id);
+    const nextIndex = nav.index + delta;
+    if (nextIndex < 0 || nextIndex >= nav.entries.length) return;
+    nav.index = nextIndex;
+    navigatingHistory = true;
+    renderMain();
   }
 
   function startRename(id) {
@@ -311,6 +478,7 @@
       state.tabs = res.tabs || [];
       state.activeId = res.activeId || "";
       state.versions.delete(targetId);
+      state.nav.delete(targetId);
       render();
     } catch (err) {
       showToast(`Close failed: ${err.message}`);
@@ -320,6 +488,14 @@
   async function reloadActive() {
     const active = getActiveTab();
     if (!active) return;
+    const entry = getCurrentEntry(active);
+    if (entry.docId) {
+      state.versions.set(versionKey(active.id, entry.docId), String(Date.now()));
+      navigatingHistory = true;
+      renderMain();
+      showToast("Reloaded from disk");
+      return;
+    }
     if (!active.path) {
       showToast("This tab was opened from memory and cannot be reloaded from disk.");
       return;
@@ -349,18 +525,26 @@
   function downloadActiveHTML() {
     const active = getActiveTab();
     if (!active) return;
-    const filename = downloadFilename(active.name);
+    const entry = getCurrentEntry(active);
+    const docId = entry.docId || "";
+    const meta = docId ? getLinkMeta(active.id, docId) : null;
+    const filename = downloadFilename(meta?.name || active.name);
     const bridge = nativeBridge();
     if (bridge) {
       bridge.postMessage({
         action: "saveHTML",
         tabId: active.id,
+        docId,
         filename,
       });
       return;
     }
     const a = document.createElement("a");
-    a.href = `/api/tabs/${encodeURIComponent(active.id)}/html?download=1`;
+    if (docId) {
+      a.href = `/api/tabs/${encodeURIComponent(active.id)}/linked/${encodeURIComponent(docId)}?download=1`;
+    } else {
+      a.href = `/api/tabs/${encodeURIComponent(active.id)}/html?download=1`;
+    }
     a.download = filename;
     document.body.appendChild(a);
     a.click();
@@ -454,6 +638,8 @@
   });
 
   // UI controls
+  btnBackEl.addEventListener("click", () => navigateHistory(-1));
+  btnForwardEl.addEventListener("click", () => navigateHistory(1));
   document.getElementById("btn-open").addEventListener("click", openFilesDialog);
   document.getElementById("btn-empty-open").addEventListener("click", openFilesDialog);
   document.getElementById("btn-rename").addEventListener("click", () => startRename(state.activeId));

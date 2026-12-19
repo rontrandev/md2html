@@ -81,11 +81,15 @@ func goOpenFile(cPath *C.char) *C.char {
 }
 
 //export goSaveTabHTML
-func goSaveTabHTML(cTabID *C.char, cDestPath *C.char) *C.char {
+func goSaveTabHTML(cTabID *C.char, cDocID *C.char, cDestPath *C.char) *C.char {
 	if cTabID == nil || cDestPath == nil {
 		return C.CString("invalid save arguments")
 	}
 	tabID := C.GoString(cTabID)
+	docID := ""
+	if cDocID != nil {
+		docID = C.GoString(cDocID)
+	}
 	destPath := C.GoString(cDestPath)
 	activeSrvMu.RLock()
 	srv := activeSrv
@@ -93,7 +97,15 @@ func goSaveTabHTML(cTabID *C.char, cDestPath *C.char) *C.char {
 	if srv == nil {
 		return C.CString("desktop server is not running")
 	}
-	_, htmlBytes, err := srv.Store.RenderDownloadHTML(tabID)
+	var (
+		htmlBytes []byte
+		err       error
+	)
+	if docID != "" {
+		_, htmlBytes, err = srv.Store.RenderLinkedDownloadHTML(tabID, docID)
+	} else {
+		_, htmlBytes, err = srv.Store.RenderDownloadHTML(tabID)
+	}
 	if err != nil {
 		return C.CString(err.Error())
 	}

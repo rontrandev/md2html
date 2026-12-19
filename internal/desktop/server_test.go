@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -187,5 +188,211 @@ func TestServerSecurityAndAPI(t *testing.T) {
 	srv.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Header().Get("Cache-Control"), "immutable") || !strings.Contains(rec.Header().Get("Content-Type"), "javascript") {
 		t.Fatalf("unexpected mermaid asset response: %d %v", rec.Code, rec.Header())
+	}
+}
+
+func TestLinkedMarkdownDocuments(t *testing.T) {
+	dir := t.TempDir()
+	subDir := filepath.Join(dir, "sub")
+	if err := os.MkdirAll(subDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	rootPath := filepath.Join(dir, "root.md")
+	childPath := filepath.Join(dir, "child.md")
+	nestedPath := filepath.Join(subDir, "nested.md")
+
+	rootMD := strings.Join([]string{
+		"# Root Doc",
+		"- [Child](child.md)",
+		"- [Child Details](child.md#details)",
+		"- [Nested](sub/nested.md)",
+		"- [Missing](missing.md)",
+		"- [External](https://example.com/doc.md)",
+	}, "\n")
+	childMD := "# Child Doc\n\n## Details\n\nSee [Nested](sub/nested.md) or [Back](root.md).\n"
+	nestedMD := "# Nested Doc\n\nBack to [Root](../root.md) and [Child](../child.md).\n"
+
+	for p, content := range map[string]string{
+		rootPath:   rootMD,
+		childPath:  childMD,
+		nestedPath: nestedMD,
+	} {
+		if err := os.WriteFile(p, []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	srv, err := NewServer()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	tab, err := srv.Store.OpenFile(rootPath)
+	if err != nil {
+		t.Fatalf("OpenFile root failed: %v", err)
+	}
+
+	// Render root view HTML and verify links are rewritten.
+	req := httptest.NewRequest(http.MethodGet, srv.URL()+"api/tabs/"+tab.ID+"/html", nil)
+	req.Host = srv.host
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET root html failed: %d %s", rec.Code, rec.Body.String())
+	}
+	rootHTML := rec.Body.String()
+
+	reChildLink := regexp.MustCompile(`href="(/api/tabs/` + regexp.QuoteMeta(tab.ID) + `/linked/[^"#]+)"`)
+	reChildHash := regexp.MustCompile(`href="(/api/tabs/` + regexp.QuoteMeta(tab.ID) + `/linked/[^"#]+)#details"`)
+
+	childMatches := reChildLink.FindAllStringSubmatch(rootHTML, -1)
+	if len(childMatches) < 2 {
+		t.Fatalf("expected at least 2 rewritten linked URLs in root HTML, got %d:\n%s", len(childMatches), rootHTML)
+	}
+	childURL := childMatches[0][1]
+	nestedURL := childMatches[1][1]
+
+	if !reChildHash.MatchString(rootHTML) {
+		t.Fatalf("expected fragment #details to be preserved in rewritten link:\n%s", rootHTML)
+	}
+	if !strings.Contains(rootHTML, `href="missing.md"`) {
+		t.Fatalf("expected missing.md link to remain unchanged")
+	}
+	if !strings.Contains(rootHTML, `href="https://example.com/doc.md"`) {
+		t.Fatalf("expected external link to remain unchanged")
+	}
+
+	// Fetch linked child document HTML and verify transitive rewrite + link back to root.
+	req = httptest.NewRequest(http.MethodGet, srv.URL()+strings.TrimPrefix(childURL, "/"), nil)
+	req.Host = srv.host
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET child html failed: %d %s", rec.Code, rec.Body.String())
+	}
+	childHTML := rec.Body.String()
+	if !strings.Contains(childHTML, "Child Doc") {
+		t.Fatalf("expected child HTML content")
+	}
+	if !strings.Contains(childHTML, `href="/api/tabs/`+tab.ID+`/html"`) {
+		t.Fatalf("expected back-link to root tab html in child HTML:\n%s", childHTML)
+	}
+	if !strings.Contains(childHTML, `href="`+nestedURL+`"`) {
+		t.Fatalf("expected transitive link to nested doc in child HTML:\n%s", childHTML)
+	}
+
+	// Fetch nested document HTML and verify ../ links resolve cleanly.
+	req = httptest.NewRequest(http.MethodGet, srv.URL()+strings.TrimPrefix(nestedURL, "/"), nil)
+	req.Host = srv.host
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET nested html failed: %d %s", rec.Code, rec.Body.String())
+	}
+	nestedHTML := rec.Body.String()
+	if !strings.Contains(nestedHTML, `href="/api/tabs/`+tab.ID+`/html"`) {
+		t.Fatalf("expected ../root.md link to resolve to root tab html:\n%s", nestedHTML)
+	}
+	if !strings.Contains(nestedHTML, `href="`+childURL+`"`) {
+		t.Fatalf("expected ../child.md link to resolve to same child docID:\n%s", nestedHTML)
+	}
+
+	// Fetch metadata for child document.
+	req = httptest.NewRequest(http.MethodGet, srv.URL()+strings.TrimPrefix(childURL, "/")+"?meta=1", nil)
+	req.Host = srv.host
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET child meta failed: %d %s", rec.Code, rec.Body.String())
+	}
+	var meta struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+		Path string `json:"path"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &meta); err != nil {
+		t.Fatal(err)
+	}
+	if meta.Name != "child.md" || !strings.HasSuffix(meta.Path, "child.md") {
+		t.Fatalf("unexpected child meta: %+v", meta)
+	}
+
+	// Download standalone HTML for child document (no /api/tabs/ links).
+	req = httptest.NewRequest(http.MethodGet, srv.URL()+strings.TrimPrefix(childURL, "/")+"?download=1", nil)
+	req.Host = srv.host
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Header().Get("Content-Disposition"), `filename="child.html"`) {
+		t.Fatalf("unexpected child download response: %d %v", rec.Code, rec.Header())
+	}
+	if strings.Contains(rec.Body.String(), "/api/tabs/") {
+		t.Fatalf("expected standalone child download not to contain /api/tabs/ URLs")
+	}
+
+	// Root standalone download also must not contain /api/tabs/ links.
+	_, rootDownload, err := srv.Store.RenderDownloadHTML(tab.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(rootDownload, []byte("/api/tabs/")) {
+		t.Fatalf("expected standalone root download not to contain /api/tabs/ URLs")
+	}
+
+	// Unknown docID returns 404.
+	req = httptest.NewRequest(http.MethodGet, srv.URL()+"api/tabs/"+tab.ID+"/linked/nonexistent", nil)
+	req.Host = srv.host
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for unknown docID, got %d", rec.Code)
+	}
+
+	// Closing tab removes its linked documents.
+	srv.Store.Close(tab.ID)
+	req = httptest.NewRequest(http.MethodGet, srv.URL()+strings.TrimPrefix(childURL, "/"), nil)
+	req.Host = srv.host
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 after tab close, got %d", rec.Code)
+	}
+}
+
+func TestFinalReportExampleLinks(t *testing.T) {
+	const reportPath = "/Users/long/Downloads/archive/final-report.md"
+	if _, err := os.Stat(reportPath); os.IsNotExist(err) {
+		t.Skip("example final-report.md not present")
+	}
+
+	srv, err := NewServer()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	tab, err := srv.Store.OpenFile(reportPath)
+	if err != nil {
+		t.Fatalf("OpenFile final-report.md failed: %v", err)
+	}
+	htmlBytes, err := srv.Store.RenderViewHTML(tab.ID)
+	if err != nil {
+		t.Fatalf("RenderViewHTML failed: %v", err)
+	}
+
+	reLinked := regexp.MustCompile(`href="/api/tabs/` + regexp.QuoteMeta(tab.ID) + `/linked/([^"#]+)"`)
+	matches := reLinked.FindAllStringSubmatch(string(htmlBytes), -1)
+	if len(matches) != 6 {
+		t.Fatalf("expected 6 rewritten supporting inventory links, got %d", len(matches))
+	}
+	for _, m := range matches {
+		docID := m[1]
+		linkedHTML, err := srv.Store.RenderLinkedViewHTML(tab.ID, docID)
+		if err != nil {
+			t.Fatalf("RenderLinkedViewHTML(%s) failed: %v", docID, err)
+		}
+		if len(linkedHTML) == 0 {
+			t.Fatalf("empty rendered HTML for linked doc %s", docID)
+		}
 	}
 }

@@ -6,7 +6,7 @@
 #include <stdlib.h>
 
 extern char* goOpenFile(const char* path);
-extern char* goSaveTabHTML(const char* tabID, const char* destPath);
+extern char* goSaveTabHTML(const char* tabID, const char* docID, const char* destPath);
 
 static NSString* jsEscapeString(NSString* str) {
     if (!str) return @"\"\"";
@@ -227,7 +227,7 @@ static NSArray<NSString*>* markdownPathsFromPasteboard(NSPasteboard* pb) {
     }];
 }
 
-- (void)showSavePanelForTab:(NSString*)tabID filename:(NSString*)filename {
+- (void)showSavePanelForTab:(NSString*)tabID docID:(NSString*)docID filename:(NSString*)filename {
     NSSavePanel* panel = [NSSavePanel savePanel];
     panel.title = @"Download HTML";
     panel.nameFieldStringValue = filename.length > 0 ? filename : @"document.html";
@@ -235,7 +235,7 @@ static NSArray<NSString*>* markdownPathsFromPasteboard(NSPasteboard* pb) {
     panel.canCreateDirectories = YES;
     [panel beginSheetModalForWindow:self.window completionHandler:^(NSModalResponse response) {
         if (response != NSModalResponseOK || !panel.URL.isFileURL) return;
-        char* errPtr = goSaveTabHTML(tabID.UTF8String, panel.URL.path.UTF8String);
+        char* errPtr = goSaveTabHTML(tabID.UTF8String, (docID ?: @"").UTF8String, panel.URL.path.UTF8String);
         NSString* errMsg = errPtr ? [NSString stringWithUTF8String:errPtr] : @"";
         if (errPtr) free(errPtr);
         if (errMsg.length > 0) {
@@ -316,9 +316,10 @@ static NSArray<NSString*>* markdownPathsFromPasteboard(NSPasteboard* pb) {
         [self showOpenPanel];
     } else if ([action isEqualToString:@"saveHTML"]) {
         NSString* tabID = [body[@"tabId"] isKindOfClass:[NSString class]] ? body[@"tabId"] : @"";
+        NSString* docID = [body[@"docId"] isKindOfClass:[NSString class]] ? body[@"docId"] : @"";
         NSString* filename = [body[@"filename"] isKindOfClass:[NSString class]] ? body[@"filename"] : @"document.html";
         if (tabID.length > 0) {
-            [self showSavePanelForTab:tabID filename:filename];
+            [self showSavePanelForTab:tabID docID:docID filename:filename];
         }
     }
 }

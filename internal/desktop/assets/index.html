@@ -26,6 +26,14 @@
     <div class="resizer" id="resizer" role="separator" aria-orientation="vertical" aria-label="Resize sidebar"></div>
     <main class="main-pane">
       <header class="toolbar" id="toolbar">
+        <div class="toolbar-nav" id="toolbar-nav" hidden>
+          <button type="button" class="btn-nav" id="btn-back" title="Back" aria-label="Back" disabled>
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3.5 5.5 8l4.5 4.5"/></svg>
+          </button>
+          <button type="button" class="btn-nav" id="btn-forward" title="Forward" aria-label="Forward" disabled>
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"/></svg>
+          </button>
+        </div>
         <div class="toolbar-title-wrap">
           <span class="toolbar-title" id="active-title" title="Double-click to rename">No document open</span>
           <span class="toolbar-path" id="active-path"></span>

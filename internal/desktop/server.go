@@ -12,6 +12,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -60,12 +61,18 @@ func (t *Tab) summary() TabSummary {
 	}
 }
 
+type tabLinks struct {
+	byID   map[string]string
+	byPath map[string]string
+}
+
 // Store manages the open desktop viewer tabs.
 type Store struct {
 	mu     sync.RWMutex
 	tabs   []*Tab
 	byID   map[string]*Tab
 	byPath map[string]*Tab
+	links  map[string]*tabLinks
 	active string
 }
 
@@ -74,6 +81,7 @@ func NewStore() *Store {
 	return &Store{
 		byID:   make(map[string]*Tab),
 		byPath: make(map[string]*Tab),
+		links:  make(map[string]*tabLinks),
 	}
 }
 
@@ -251,6 +259,7 @@ func (s *Store) Close(id string) bool {
 		return false
 	}
 	delete(s.byID, id)
+	delete(s.links, id)
 	if tab.Path != "" {
 		delete(s.byPath, tab.Path)
 	}
@@ -273,6 +282,88 @@ func (s *Store) Close(id string) bool {
 	return true
 }
 
+func isMarkdownExt(ext string) bool {
+	switch strings.ToLower(ext) {
+	case ".md", ".markdown", ".mdown", ".mkd":
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *Store) registerLinkedFile(tabID, resolvedPath string) (docID string, isRoot bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tab, ok := s.byID[tabID]
+	if !ok {
+		return "", false
+	}
+	if tab.Path != "" && resolvedPath == tab.Path {
+		return "", true
+	}
+	tl := s.links[tabID]
+	if tl == nil {
+		tl = &tabLinks{
+			byID:   make(map[string]string),
+			byPath: make(map[string]string),
+		}
+		s.links[tabID] = tl
+	}
+	if id, ok := tl.byPath[resolvedPath]; ok {
+		return id, false
+	}
+	id := rand.Text()
+	tl.byID[id] = resolvedPath
+	tl.byPath[resolvedPath] = id
+	return id, false
+}
+
+func (s *Store) resolveLinkedFile(tabID, docID string) (string, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	tl := s.links[tabID]
+	if tl == nil {
+		return "", false
+	}
+	p, ok := tl.byID[docID]
+	return p, ok
+}
+
+func (s *Store) makeLinkRewriter(tabID, currentFilePath string) func(string) (string, error) {
+	if currentFilePath == "" {
+		return nil
+	}
+	return func(destination string) (string, error) {
+		u, err := url.Parse(destination)
+		if err != nil || u.IsAbs() || u.Host != "" || u.Path == "" || strings.HasPrefix(u.Path, "/") {
+			return destination, nil
+		}
+		if !isMarkdownExt(filepath.Ext(u.Path)) {
+			return destination, nil
+		}
+		target := filepath.Clean(filepath.Join(filepath.Dir(currentFilePath), filepath.FromSlash(u.Path)))
+		info, err := os.Stat(target)
+		if err != nil || !info.Mode().IsRegular() {
+			return destination, nil
+		}
+		resolved, err := filepath.EvalSymlinks(target)
+		if err != nil {
+			resolved = target
+		}
+		docID, isRoot := s.registerLinkedFile(tabID, resolved)
+		switch {
+		case isRoot:
+			u.Path = "/api/tabs/" + url.PathEscape(tabID) + "/html"
+		case docID != "":
+			u.Path = "/api/tabs/" + url.PathEscape(tabID) + "/linked/" + url.PathEscape(docID)
+		default:
+			return destination, nil
+		}
+		u.RawPath = ""
+		return u.String(), nil
+	}
+}
+
 func (s *Store) readTabSource(tab *Tab) ([]byte, error) {
 	if tab.Path != "" {
 		return os.ReadFile(tab.Path)
@@ -280,7 +371,7 @@ func (s *Store) readTabSource(tab *Tab) ([]byte, error) {
 	return tab.Source, nil
 }
 
-func (s *Store) renderTab(tab *Tab, mermaidURL string) ([]byte, error) {
+func (s *Store) renderTab(tab *Tab, mermaidURL string, rewriteLinks bool) ([]byte, error) {
 	source, err := s.readTabSource(tab)
 	if err != nil {
 		return nil, err
@@ -288,6 +379,9 @@ func (s *Store) renderTab(tab *Tab, mermaidURL string) ([]byte, error) {
 	opts := convert.Options{
 		FallbackTitle: stripMarkdownExt(tab.DefaultName),
 		MermaidURL:    mermaidURL,
+	}
+	if rewriteLinks && tab.Path != "" {
+		opts.RewriteLink = s.makeLinkRewriter(tab.ID, tab.Path)
 	}
 	if tab.Name != tab.DefaultName {
 		opts.Title = stripMarkdownExt(tab.Name)
@@ -305,7 +399,7 @@ func (s *Store) RenderViewHTML(id string) ([]byte, error) {
 	if !ok {
 		return nil, errors.New("tab not found")
 	}
-	return s.renderTab(tab, viewerMermaidURL)
+	return s.renderTab(tab, viewerMermaidURL, true)
 }
 
 // RenderDownloadHTML returns a sanitized .html filename and standalone HTML bytes for download.
@@ -314,11 +408,63 @@ func (s *Store) RenderDownloadHTML(id string) (string, []byte, error) {
 	if !ok {
 		return "", nil, errors.New("tab not found")
 	}
-	htmlBytes, err := s.renderTab(tab, "")
+	htmlBytes, err := s.renderTab(tab, "", false)
 	if err != nil {
 		return "", nil, err
 	}
 	return downloadFilename(tab.Name), htmlBytes, nil
+}
+
+// LinkedDocMeta returns the display filename and absolute path of a linked document registered under tabID.
+func (s *Store) LinkedDocMeta(tabID, docID string) (name, path string, ok bool) {
+	resolved, ok := s.resolveLinkedFile(tabID, docID)
+	if !ok {
+		return "", "", false
+	}
+	return filepath.Base(resolved), resolved, true
+}
+
+// RenderLinkedViewHTML renders a linked Markdown file on demand for the desktop viewer.
+func (s *Store) RenderLinkedViewHTML(tabID, docID string) ([]byte, error) {
+	resolved, ok := s.resolveLinkedFile(tabID, docID)
+	if !ok {
+		return nil, errors.New("linked document not found")
+	}
+	source, err := os.ReadFile(resolved)
+	if err != nil {
+		return nil, err
+	}
+	opts := convert.Options{
+		FallbackTitle: stripMarkdownExt(filepath.Base(resolved)),
+		MermaidURL:    viewerMermaidURL,
+		RewriteLink:   s.makeLinkRewriter(tabID, resolved),
+	}
+	var buf bytes.Buffer
+	if err := convert.Render(&buf, source, opts); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+// RenderLinkedDownloadHTML returns a sanitized .html filename and standalone HTML bytes for a linked document.
+func (s *Store) RenderLinkedDownloadHTML(tabID, docID string) (string, []byte, error) {
+	resolved, ok := s.resolveLinkedFile(tabID, docID)
+	if !ok {
+		return "", nil, errors.New("linked document not found")
+	}
+	source, err := os.ReadFile(resolved)
+	if err != nil {
+		return "", nil, err
+	}
+	base := filepath.Base(resolved)
+	opts := convert.Options{
+		FallbackTitle: stripMarkdownExt(base),
+	}
+	var buf bytes.Buffer
+	if err := convert.Render(&buf, source, opts); err != nil {
+		return "", nil, err
+	}
+	return downloadFilename(base), buf.Bytes(), nil
 }
 
 func stripMarkdownExt(name string) string {
@@ -614,6 +760,8 @@ func (s *Server) handleTabRoute(w http.ResponseWriter, r *http.Request) {
 	action := ""
 	if len(parts) == 2 {
 		action = parts[1]
+	} else if len(parts) == 3 && parts[1] == "linked" && parts[2] != "" {
+		action = parts[1]
 	} else if len(parts) > 2 {
 		http.NotFound(w, r)
 		return
@@ -693,6 +841,47 @@ func (s *Server) handleTabRoute(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		htmlBytes, err := s.Store.RenderViewHTML(id)
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write(htmlBytes)
+	case "linked":
+		if len(parts) != 3 || parts[2] == "" {
+			http.NotFound(w, r)
+			return
+		}
+		if r.Method != http.MethodGet {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		docID := parts[2]
+		if r.URL.Query().Get("meta") == "1" {
+			name, path, ok := s.Store.LinkedDocMeta(id, docID)
+			if !ok {
+				http.NotFound(w, r)
+				return
+			}
+			s.writeJSON(w, http.StatusOK, map[string]string{
+				"id":   docID,
+				"name": name,
+				"path": path,
+			})
+			return
+		}
+		if r.URL.Query().Get("download") == "1" {
+			filename, htmlBytes, err := s.Store.RenderLinkedDownloadHTML(id, docID)
+			if err != nil {
+				http.NotFound(w, r)
+				return
+			}
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", filename))
+			_, _ = w.Write(htmlBytes)
+			return
+		}
+		htmlBytes, err := s.Store.RenderLinkedViewHTML(id, docID)
 		if err != nil {
 			http.NotFound(w, r)
 			return
