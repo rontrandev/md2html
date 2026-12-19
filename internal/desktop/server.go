@@ -25,14 +25,16 @@ import (
 //go:embed assets/index.html assets/app.css assets/app.js
 var uiAssets embed.FS
 
-// Tab holds a loaded Markdown document and its rendered HTML.
+const viewerMermaidURL = "/assets/mermaid.min.js"
+
+// Tab holds metadata for an open Markdown document.
+// For file-backed tabs, content is read and rendered on demand to keep memory low.
 type Tab struct {
 	ID          string
 	Path        string
 	DefaultName string
 	Name        string
 	Preview     string
-	HTML        []byte
 	Source      []byte
 	UpdatedAt   time.Time
 }
@@ -114,7 +116,7 @@ func (s *Store) Get(id string) (*Tab, bool) {
 	return &cp, true
 }
 
-// OpenFile reads a Markdown file from disk, renders it, and adds or refreshes its tab.
+// OpenFile reads a Markdown file from disk, validates it, and adds or refreshes its tab metadata.
 func (s *Store) OpenFile(path string) (*Tab, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
@@ -138,8 +140,10 @@ func (s *Store) OpenFile(path string) (*Tab, error) {
 
 	baseName := filepath.Base(resolved)
 	stem := strings.TrimSuffix(baseName, filepath.Ext(baseName))
-	var htmlBuf bytes.Buffer
-	if err := convert.Render(&htmlBuf, data, convert.Options{FallbackTitle: stem}); err != nil {
+	if err := convert.Render(io.Discard, data, convert.Options{
+		FallbackTitle: stem,
+		MermaidURL:    viewerMermaidURL,
+	}); err != nil {
 		return nil, err
 	}
 	preview := extractPreview(data)
@@ -148,18 +152,9 @@ func (s *Store) OpenFile(path string) (*Tab, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if existing, ok := s.byPath[resolved]; ok {
-		existing.Source = append([]byte(nil), data...)
+		existing.Source = nil
 		existing.Preview = preview
 		existing.UpdatedAt = now
-		if existing.Name != existing.DefaultName {
-			if reRendered, err := renderWithTitle(data, existing.Name, stem); err == nil {
-				existing.HTML = reRendered
-			} else {
-				existing.HTML = htmlBuf.Bytes()
-			}
-		} else {
-			existing.HTML = htmlBuf.Bytes()
-		}
 		s.active = existing.ID
 		cp := *existing
 		return &cp, nil
@@ -172,8 +167,6 @@ func (s *Store) OpenFile(path string) (*Tab, error) {
 		DefaultName: baseName,
 		Name:        baseName,
 		Preview:     preview,
-		HTML:        htmlBuf.Bytes(),
-		Source:      append([]byte(nil), data...),
 		UpdatedAt:   now,
 	}
 	s.tabs = append(s.tabs, tab)
@@ -191,8 +184,10 @@ func (s *Store) OpenContent(name string, data []byte) (*Tab, error) {
 		name = "untitled.md"
 	}
 	stem := strings.TrimSuffix(name, filepath.Ext(name))
-	var htmlBuf bytes.Buffer
-	if err := convert.Render(&htmlBuf, data, convert.Options{FallbackTitle: stem}); err != nil {
+	if err := convert.Render(io.Discard, data, convert.Options{
+		FallbackTitle: stem,
+		MermaidURL:    viewerMermaidURL,
+	}); err != nil {
 		return nil, err
 	}
 	tab := &Tab{
@@ -200,7 +195,6 @@ func (s *Store) OpenContent(name string, data []byte) (*Tab, error) {
 		DefaultName: name,
 		Name:        name,
 		Preview:     extractPreview(data),
-		HTML:        htmlBuf.Bytes(),
 		Source:      append([]byte(nil), data...),
 		UpdatedAt:   time.Now().UTC(),
 	}
@@ -279,33 +273,52 @@ func (s *Store) Close(id string) bool {
 	return true
 }
 
+func (s *Store) readTabSource(tab *Tab) ([]byte, error) {
+	if tab.Path != "" {
+		return os.ReadFile(tab.Path)
+	}
+	return tab.Source, nil
+}
+
+func (s *Store) renderTab(tab *Tab, mermaidURL string) ([]byte, error) {
+	source, err := s.readTabSource(tab)
+	if err != nil {
+		return nil, err
+	}
+	opts := convert.Options{
+		FallbackTitle: stripMarkdownExt(tab.DefaultName),
+		MermaidURL:    mermaidURL,
+	}
+	if tab.Name != tab.DefaultName {
+		opts.Title = stripMarkdownExt(tab.Name)
+	}
+	var buf bytes.Buffer
+	if err := convert.Render(&buf, source, opts); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+// RenderViewHTML renders a tab on demand for the desktop viewer, referencing the shared Mermaid asset URL.
+func (s *Store) RenderViewHTML(id string) ([]byte, error) {
+	tab, ok := s.Get(id)
+	if !ok {
+		return nil, errors.New("tab not found")
+	}
+	return s.renderTab(tab, viewerMermaidURL)
+}
+
 // RenderDownloadHTML returns a sanitized .html filename and standalone HTML bytes for download.
 func (s *Store) RenderDownloadHTML(id string) (string, []byte, error) {
 	tab, ok := s.Get(id)
 	if !ok {
 		return "", nil, errors.New("tab not found")
 	}
-	filename := downloadFilename(tab.Name)
-	if tab.Name != tab.DefaultName && len(tab.Source) > 0 {
-		customTitle := stripMarkdownExt(tab.Name)
-		fallback := stripMarkdownExt(tab.DefaultName)
-		if rendered, err := renderWithTitle(tab.Source, customTitle, fallback); err == nil {
-			return filename, rendered, nil
-		}
-	}
-	return filename, append([]byte(nil), tab.HTML...), nil
-}
-
-func renderWithTitle(source []byte, title, fallback string) ([]byte, error) {
-	var buf bytes.Buffer
-	err := convert.Render(&buf, source, convert.Options{
-		Title:         title,
-		FallbackTitle: fallback,
-	})
+	htmlBytes, err := s.renderTab(tab, "")
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
-	return buf.Bytes(), nil
+	return downloadFilename(tab.Name), htmlBytes, nil
 }
 
 func stripMarkdownExt(name string) string {
@@ -465,6 +478,20 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	case "/assets/app.js":
 		s.serveAsset(w, r, "assets/app.js", "application/javascript; charset=utf-8")
+		return
+	case viewerMermaidURL:
+		if r.Method != http.MethodGet {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		bundle, err := convert.MermaidBundle()
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Cache-Control", "public, max-age=86400, immutable")
+		w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
+		_, _ = w.Write(bundle)
 		return
 	case "/api/tabs":
 		if r.Method != http.MethodGet {
@@ -665,13 +692,13 @@ func (s *Server) handleTabRoute(w http.ResponseWriter, r *http.Request) {
 			_, _ = w.Write(htmlBytes)
 			return
 		}
-		tab, ok := s.Store.Get(id)
-		if !ok {
+		htmlBytes, err := s.Store.RenderViewHTML(id)
+		if err != nil {
 			http.NotFound(w, r)
 			return
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = w.Write(tab.HTML)
+		_, _ = w.Write(htmlBytes)
 	default:
 		http.NotFound(w, r)
 	}

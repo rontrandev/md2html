@@ -173,3 +173,32 @@ func TestReservedIDsAndTabInfo(t *testing.T) {
 		}
 	}
 }
+
+func TestExternalMermaidURL(t *testing.T) {
+	src := []byte("# Diagram\n\n```mermaid\ngraph TD;\n  A-->B;\n```\n")
+	var external bytes.Buffer
+	if err := Render(&external, src, Options{MermaidURL: "/assets/mermaid.min.js"}); err != nil {
+		t.Fatal(err)
+	}
+	extHTML := external.String()
+	if !strings.Contains(extHTML, `<script src="/assets/mermaid.min.js"></script>`) {
+		t.Fatalf("expected external Mermaid script tag")
+	}
+	if !strings.Contains(extHTML, "script-src") || (!strings.Contains(extHTML, "'self'") && !strings.Contains(extHTML, "&#39;self&#39;")) {
+		t.Fatalf("expected 'self' in script-src CSP")
+	}
+	if len(extHTML) > 200_000 {
+		t.Fatalf("expected lightweight HTML with external Mermaid, got %d bytes", len(extHTML))
+	}
+
+	var inline bytes.Buffer
+	if err := Render(&inline, src, Options{}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(inline.String(), `<script src="/assets/mermaid.min.js"></script>`) {
+		t.Fatalf("standalone HTML should not reference external Mermaid URL")
+	}
+	if inline.Len() < 1_000_000 {
+		t.Fatalf("expected inline Mermaid bundle in standalone HTML, got %d bytes", inline.Len())
+	}
+}

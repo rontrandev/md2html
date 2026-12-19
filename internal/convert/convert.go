@@ -28,7 +28,13 @@ var assets embed.FS
 
 type Options struct {
 	Title, FallbackTitle string
+	MermaidURL           string
 	RewriteLink          func(string) (string, error)
+}
+
+// MermaidBundle returns the embedded Mermaid JavaScript bundle.
+func MermaidBundle() ([]byte, error) {
+	return assets.ReadFile("assets/mermaid.min.js")
 }
 type fragment struct {
 	ast.BaseBlock
@@ -503,11 +509,17 @@ func render(dst io.Writer, source []byte, opts Options, editor *taskEditor) erro
 	var page, bundle []byte
 	if diagrams {
 		page, _ = assets.ReadFile("assets/page.js")
-		bundle, _ = assets.ReadFile("assets/mermaid.min.js")
+		if opts.MermaidURL == "" {
+			bundle, _ = assets.ReadFile("assets/mermaid.min.js")
+		}
 	}
 	csp := "default-src 'none'; img-src data: https: http: file:; style-src 'unsafe-inline'; script-src " + hash(string(theme)) + " " + hash(string(codeCopy))
 	if diagrams {
-		csp += " " + hash(string(bundle)) + " " + hash(string(page))
+		if opts.MermaidURL != "" {
+			csp += " 'self' " + hash(string(page))
+		} else {
+			csp += " " + hash(string(bundle)) + " " + hash(string(page))
+		}
 	}
 	var tasks []byte
 	if editor != nil {
@@ -523,6 +535,7 @@ func render(dst io.Writer, source []byte, opts Options, editor *taskEditor) erro
 	}
 	return tpl.Execute(dst, struct {
 		Title, CSP            string
+		MermaidURL            string
 		CSS                   template.CSS
 		FrontMatter, Article  template.HTML
 		Entries               []entry
@@ -530,5 +543,5 @@ func render(dst io.Writer, source []byte, opts Options, editor *taskEditor) erro
 		Editor                *taskEditor
 		Theme, Bundle, Script template.JS
 		CodeCopy, Tasks       template.JS
-	}{title, csp, template.CSS(css), fm.html, template.HTML(article.String()), entries, diagrams, editor, template.JS(theme), template.JS(bundle), template.JS(page), template.JS(codeCopy), template.JS(tasks)})
+	}{title, csp, opts.MermaidURL, template.CSS(css), fm.html, template.HTML(article.String()), entries, diagrams, editor, template.JS(theme), template.JS(bundle), template.JS(page), template.JS(codeCopy), template.JS(tasks)})
 }

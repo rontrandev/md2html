@@ -24,6 +24,9 @@ func TestStoreOpenRenameReloadClose(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OpenFile failed: %v", err)
 	}
+	if tab.Source != nil {
+		t.Fatalf("expected file-backed tab not to retain Source bytes in memory")
+	}
 	if tab.Name != "notes.md" || tab.DefaultName != "notes.md" {
 		t.Fatalf("unexpected names: %q / %q", tab.Name, tab.DefaultName)
 	}
@@ -35,7 +38,7 @@ func TestStoreOpenRenameReloadClose(t *testing.T) {
 	}
 
 	// Opening same file again refreshes in place rather than duplicating.
-	updated := "# Updated Title\n\nNew content here.\n"
+	updated := "# Updated Title\n\nNew content here.\n\n```mermaid\ngraph TD;\n  A-->B;\n```\n"
 	if err := os.WriteFile(path, []byte(updated), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -46,8 +49,15 @@ func TestStoreOpenRenameReloadClose(t *testing.T) {
 	if tab2.ID != tab.ID || len(store.List()) != 1 {
 		t.Fatalf("expected in-place refresh, got %d tabs", len(store.List()))
 	}
-	if !strings.Contains(string(tab2.HTML), "Updated Title") {
-		t.Fatalf("expected refreshed HTML")
+	viewHTML, err := store.RenderViewHTML(tab2.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(viewHTML, []byte("Updated Title")) || !bytes.Contains(viewHTML, []byte(`<script src="/assets/mermaid.min.js"></script>`)) {
+		t.Fatalf("expected refreshed view HTML with external Mermaid script")
+	}
+	if len(viewHTML) > 200_000 {
+		t.Fatalf("expected lightweight view HTML, got %d bytes", len(viewHTML))
 	}
 
 	// Rename validation
@@ -71,6 +81,9 @@ func TestStoreOpenRenameReloadClose(t *testing.T) {
 	}
 	if !bytes.Contains(htmlBytes, []byte("<title>Release Notes/v2: Draft</title>")) {
 		t.Fatalf("expected custom title in downloaded HTML")
+	}
+	if bytes.Contains(htmlBytes, []byte(`<script src="/assets/mermaid.min.js"></script>`)) || len(htmlBytes) < 1_000_000 {
+		t.Fatalf("expected standalone downloaded HTML to inline Mermaid bundle, got %d bytes", len(htmlBytes))
 	}
 
 	// Reload keeps custom name
@@ -165,5 +178,14 @@ func TestServerSecurityAndAPI(t *testing.T) {
 	srv.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("unexpected delete response: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Shared Mermaid asset is served with immutable cache header.
+	req = httptest.NewRequest(http.MethodGet, srv.URL()+"assets/mermaid.min.js", nil)
+	req.Host = srv.host
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Header().Get("Cache-Control"), "immutable") || !strings.Contains(rec.Header().Get("Content-Type"), "javascript") {
+		t.Fatalf("unexpected mermaid asset response: %d %v", rec.Code, rec.Header())
 	}
 }

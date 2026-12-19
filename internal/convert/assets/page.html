@@ -36,7 +36,7 @@
     <main id="md-to-html-content">{{if .FrontMatter}}{{.FrontMatter}}{{end}}<article>{{.Article}}</article></main>
   </div>
   <script>{{.CodeCopy}}</script>
-  {{if .Diagrams}}<script>{{.Bundle}}</script><script>{{.Script}}</script>{{end}}
+  {{if .Diagrams}}{{if .MermaidURL}}<script src="{{.MermaidURL}}"></script>{{else}}<script>{{.Bundle}}</script>{{end}}<script>{{.Script}}</script>{{end}}
   {{if .Editor}}<script>{{.Tasks}}</script>{{end}}
 </body>
 </html>

@@ -271,6 +271,7 @@ static NSArray<NSString*>* markdownPathsFromPasteboard(NSPasteboard* pb) {
     [self.window center];
 
     WKWebViewConfiguration* config = [[WKWebViewConfiguration alloc] init];
+    config.websiteDataStore = [WKWebsiteDataStore nonPersistentDataStore];
     [config.userContentController addScriptMessageHandler:self name:@"md2html"];
 
     self.webView = [[MD2HTMLWebView alloc] initWithFrame:self.window.contentView.bounds configuration:config];

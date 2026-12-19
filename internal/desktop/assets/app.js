@@ -8,7 +8,10 @@
   };
 
   const tabListEl = document.getElementById("tab-list");
-  const viewerEl = document.getElementById("viewer");
+  const viewerWrapEl = document.querySelector(".viewer-wrap");
+  let viewerEl = document.getElementById("viewer");
+  let stagingViewerEl = null;
+  let loadSeq = 0;
   const emptyEl = document.getElementById("empty-state");
   const activeTitleEl = document.getElementById("active-title");
   const activePathEl = document.getElementById("active-path");
@@ -189,6 +192,75 @@
     }
   }
 
+  function discardStagingViewer() {
+    if (!stagingViewerEl) return;
+    stagingViewerEl.src = "about:blank";
+    stagingViewerEl.remove();
+    stagingViewerEl = null;
+  }
+
+  function setViewerSrc(targetSrc) {
+    if (!targetSrc) {
+      loadSeq++;
+      discardStagingViewer();
+      if (viewerEl.dataset.src) {
+        const fresh = document.createElement("iframe");
+        fresh.id = "viewer";
+        fresh.className = "viewer-frame active";
+        fresh.title = "Rendered HTML document";
+        fresh.hidden = true;
+        viewerEl.src = "about:blank";
+        viewerEl.replaceWith(fresh);
+        viewerEl = fresh;
+      } else {
+        viewerEl.hidden = true;
+      }
+      return;
+    }
+    if (viewerEl.dataset.src === targetSrc && !stagingViewerEl) {
+      viewerEl.hidden = false;
+      return;
+    }
+
+    const seq = ++loadSeq;
+    discardStagingViewer();
+
+    const next = document.createElement("iframe");
+    next.className = "viewer-frame staging";
+    next.title = "Rendered HTML document";
+    next.dataset.src = targetSrc;
+    next.addEventListener("load", () => {
+      if (seq !== loadSeq) return;
+      try {
+        void next.contentDocument?.documentElement?.offsetHeight;
+      } catch (_) {}
+      requestAnimationFrame(() => {
+        if (seq !== loadSeq) return;
+        requestAnimationFrame(() => {
+          if (seq !== loadSeq) return;
+          const prev = viewerEl;
+          next.id = "viewer";
+          next.classList.remove("staging");
+          next.classList.add("active");
+          next.hidden = false;
+          viewerEl = next;
+          stagingViewerEl = null;
+          if (prev && prev !== next) {
+            prev.classList.remove("active");
+            requestAnimationFrame(() => {
+              prev.src = "about:blank";
+              prev.remove();
+            });
+          }
+        });
+      });
+    }, { once: true });
+
+    stagingViewerEl = next;
+    viewerWrapEl.appendChild(next);
+    next.src = targetSrc;
+  }
+
   function renderMain() {
     const active = getActiveTab();
     if (!active) {
@@ -196,8 +268,7 @@
       activePathEl.textContent = "";
       toolbarActionsEl.hidden = true;
       emptyEl.hidden = false;
-      viewerEl.hidden = true;
-      viewerEl.removeAttribute("src");
+      setViewerSrc("");
       document.title = "md2html";
       return;
     }
@@ -207,15 +278,11 @@
     activePathEl.title = active.path || active.defaultName;
     toolbarActionsEl.hidden = false;
     emptyEl.hidden = true;
-    viewerEl.hidden = false;
     document.title = `${active.name} — md2html`;
 
     const version = state.versions.get(active.id) || active.updatedAt || "";
     const targetSrc = `/api/tabs/${encodeURIComponent(active.id)}/html?v=${encodeURIComponent(version)}`;
-    if (viewerEl.dataset.src !== targetSrc) {
-      viewerEl.dataset.src = targetSrc;
-      viewerEl.src = targetSrc;
-    }
+    setViewerSrc(targetSrc);
   }
 
   function render() {
@@ -407,6 +474,7 @@
     resizerEl.classList.add("dragging");
     document.body.style.cursor = "col-resize";
     viewerEl.style.pointerEvents = "none";
+    if (stagingViewerEl) stagingViewerEl.style.pointerEvents = "none";
   });
   window.addEventListener("mousemove", (e) => {
     if (!resizing) return;
@@ -419,6 +487,7 @@
     resizerEl.classList.remove("dragging");
     document.body.style.cursor = "";
     viewerEl.style.pointerEvents = "";
+    if (stagingViewerEl) stagingViewerEl.style.pointerEvents = "";
   });
 
   refresh();
