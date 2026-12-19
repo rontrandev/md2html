@@ -1,0 +1,425 @@
+(() => {
+  const token = document.querySelector('meta[name="desktop-token"]')?.content || "";
+  const state = {
+    tabs: [],
+    activeId: "",
+    editingId: "",
+    versions: new Map(),
+  };
+
+  const tabListEl = document.getElementById("tab-list");
+  const viewerEl = document.getElementById("viewer");
+  const emptyEl = document.getElementById("empty-state");
+  const activeTitleEl = document.getElementById("active-title");
+  const activePathEl = document.getElementById("active-path");
+  const toolbarActionsEl = document.getElementById("toolbar-actions");
+  const dropOverlayEl = document.getElementById("drop-overlay");
+  const toastEl = document.getElementById("toast");
+  const fileInputEl = document.getElementById("file-input");
+  const sidebarEl = document.getElementById("sidebar");
+  const resizerEl = document.getElementById("resizer");
+
+  let toastTimer = null;
+  function showToast(message) {
+    toastEl.textContent = message;
+    toastEl.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => {
+      toastEl.hidden = true;
+    }, 2600);
+  }
+
+  function nativeBridge() {
+    return window.webkit?.messageHandlers?.md2html || null;
+  }
+
+  async function api(path, options = {}) {
+    const headers = new Headers(options.headers || {});
+    if (options.method && options.method !== "GET") {
+      headers.set("X-Desktop-Token", token);
+    }
+    if (options.body && !headers.has("Content-Type")) {
+      headers.set("Content-Type", "application/json");
+    }
+    const resp = await fetch(path, { ...options, headers });
+    if (!resp.ok) {
+      const msg = (await resp.text()).trim() || resp.statusText;
+      throw new Error(msg);
+    }
+    return resp.json();
+  }
+
+  function getActiveTab() {
+    return state.tabs.find((t) => t.id === state.activeId) || null;
+  }
+
+  function downloadFilename(tabName) {
+    let base = tabName.trim().replace(/\.(md|markdown|mdown|mkd|html|htm)$/i, "");
+    base = base.replace(/[/\\:\x00-\x1f]+/g, "-").replace(/^[\s.-]+|[\s.-]+$/g, "");
+    return (base || "document") + ".html";
+  }
+
+  function renderTabs() {
+    tabListEl.innerHTML = "";
+    if (state.tabs.length === 0) {
+      const hint = document.createElement("div");
+      hint.className = "tab-empty-hint";
+      hint.textContent = "No files open yet. Drag a .md file into the window or click Open.";
+      tabListEl.appendChild(hint);
+      return;
+    }
+
+    for (const tab of state.tabs) {
+      const item = document.createElement("div");
+      item.className = "tab-item" + (tab.id === state.activeId ? " active" : "");
+      item.setAttribute("role", "tab");
+      item.setAttribute("aria-selected", String(tab.id === state.activeId));
+      item.title = tab.path || tab.defaultName;
+
+      const row = document.createElement("div");
+      row.className = "tab-row";
+
+      if (state.editingId === tab.id) {
+        const input = document.createElement("input");
+        input.type = "text";
+        input.className = "tab-rename-input";
+        input.value = tab.name;
+        let finished = false;
+        const commit = async () => {
+          if (finished) return;
+          finished = true;
+          const nextName = input.value.trim();
+          state.editingId = "";
+          if (nextName && nextName !== tab.name) {
+            try {
+              const updated = await api(`/api/tabs/${encodeURIComponent(tab.id)}`, {
+                method: "PATCH",
+                body: JSON.stringify({ name: nextName }),
+              });
+              const idx = state.tabs.findIndex((t) => t.id === tab.id);
+              if (idx >= 0) state.tabs[idx] = updated;
+              showToast(`Renamed to "${updated.name}"`);
+            } catch (err) {
+              showToast(`Rename failed: ${err.message}`);
+            }
+          }
+          render();
+        };
+        const cancel = () => {
+          if (finished) return;
+          finished = true;
+          state.editingId = "";
+          render();
+        };
+        input.addEventListener("keydown", (e) => {
+          if (e.key === "Enter") {
+            e.preventDefault();
+            commit();
+          } else if (e.key === "Escape") {
+            e.preventDefault();
+            cancel();
+          }
+        });
+        input.addEventListener("blur", commit);
+        row.appendChild(input);
+        item.appendChild(row);
+        requestAnimationFrame(() => {
+          input.focus();
+          input.select();
+        });
+      } else {
+        const nameEl = document.createElement("span");
+        nameEl.className = "tab-name";
+        nameEl.textContent = tab.name;
+        nameEl.addEventListener("dblclick", (e) => {
+          e.stopPropagation();
+          startRename(tab.id);
+        });
+        row.appendChild(nameEl);
+
+        const actions = document.createElement("div");
+        actions.className = "tab-actions";
+
+        const renameBtn = document.createElement("button");
+        renameBtn.type = "button";
+        renameBtn.className = "tab-action-btn";
+        renameBtn.title = "Rename tab";
+        renameBtn.setAttribute("aria-label", "Rename tab");
+        renameBtn.innerHTML = `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M11.5 2.5 13.5 4.5 5.2 12.8 2.5 13.5 3.2 10.8Z"/></svg>`;
+        renameBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          startRename(tab.id);
+        });
+
+        const closeBtn = document.createElement("button");
+        closeBtn.type = "button";
+        closeBtn.className = "tab-action-btn close";
+        closeBtn.title = "Close tab";
+        closeBtn.setAttribute("aria-label", "Close tab");
+        closeBtn.innerHTML = `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>`;
+        closeBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          closeTab(tab.id);
+        });
+
+        actions.appendChild(renameBtn);
+        actions.appendChild(closeBtn);
+        row.appendChild(actions);
+        item.appendChild(row);
+      }
+
+      if (tab.name !== tab.defaultName) {
+        const origin = document.createElement("div");
+        origin.className = "tab-origin";
+        origin.textContent = tab.defaultName;
+        item.appendChild(origin);
+      }
+
+      const preview = document.createElement("div");
+      preview.className = "tab-preview";
+      preview.textContent = tab.preview || "Empty Markdown document";
+      item.appendChild(preview);
+
+      item.addEventListener("click", () => {
+        if (state.editingId) return;
+        selectTab(tab.id);
+      });
+
+      tabListEl.appendChild(item);
+    }
+  }
+
+  function renderMain() {
+    const active = getActiveTab();
+    if (!active) {
+      activeTitleEl.textContent = "No document open";
+      activePathEl.textContent = "";
+      toolbarActionsEl.hidden = true;
+      emptyEl.hidden = false;
+      viewerEl.hidden = true;
+      viewerEl.removeAttribute("src");
+      document.title = "md2html";
+      return;
+    }
+
+    activeTitleEl.textContent = active.name;
+    activePathEl.textContent = active.path || active.defaultName;
+    activePathEl.title = active.path || active.defaultName;
+    toolbarActionsEl.hidden = false;
+    emptyEl.hidden = true;
+    viewerEl.hidden = false;
+    document.title = `${active.name} — md2html`;
+
+    const version = state.versions.get(active.id) || active.updatedAt || "";
+    const targetSrc = `/api/tabs/${encodeURIComponent(active.id)}/html?v=${encodeURIComponent(version)}`;
+    if (viewerEl.dataset.src !== targetSrc) {
+      viewerEl.dataset.src = targetSrc;
+      viewerEl.src = targetSrc;
+    }
+  }
+
+  function render() {
+    renderTabs();
+    renderMain();
+  }
+
+  function selectTab(id) {
+    if (state.activeId === id) return;
+    state.activeId = id;
+    render();
+  }
+
+  function startRename(id) {
+    const targetId = id || state.activeId;
+    if (!targetId) return;
+    state.editingId = targetId;
+    renderTabs();
+  }
+
+  async function closeTab(id) {
+    const targetId = id || state.activeId;
+    if (!targetId) return;
+    try {
+      const res = await api(`/api/tabs/${encodeURIComponent(targetId)}`, { method: "DELETE" });
+      state.tabs = res.tabs || [];
+      state.activeId = res.activeId || "";
+      state.versions.delete(targetId);
+      render();
+    } catch (err) {
+      showToast(`Close failed: ${err.message}`);
+    }
+  }
+
+  async function reloadActive() {
+    const active = getActiveTab();
+    if (!active) return;
+    if (!active.path) {
+      showToast("This tab was opened from memory and cannot be reloaded from disk.");
+      return;
+    }
+    try {
+      const updated = await api(`/api/tabs/${encodeURIComponent(active.id)}/reload`, { method: "POST" });
+      const idx = state.tabs.findIndex((t) => t.id === updated.id);
+      if (idx >= 0) state.tabs[idx] = updated;
+      state.versions.set(updated.id, updated.updatedAt + "-" + Date.now());
+      render();
+      showToast("Reloaded from disk");
+    } catch (err) {
+      showToast(`Reload failed: ${err.message}`);
+    }
+  }
+
+  function openFilesDialog() {
+    const bridge = nativeBridge();
+    if (bridge) {
+      bridge.postMessage({ action: "openFiles" });
+      return;
+    }
+    fileInputEl.value = "";
+    fileInputEl.click();
+  }
+
+  function downloadActiveHTML() {
+    const active = getActiveTab();
+    if (!active) return;
+    const filename = downloadFilename(active.name);
+    const bridge = nativeBridge();
+    if (bridge) {
+      bridge.postMessage({
+        action: "saveHTML",
+        tabId: active.id,
+        filename,
+      });
+      return;
+    }
+    const a = document.createElement("a");
+    a.href = `/api/tabs/${encodeURIComponent(active.id)}/html?download=1`;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  }
+
+  async function refresh(preferredActiveId) {
+    try {
+      const prevMap = new Map(state.tabs.map((t) => [t.id, t.updatedAt]));
+      const data = await api("/api/tabs");
+      state.tabs = data.tabs || [];
+      for (const tab of state.tabs) {
+        if (prevMap.get(tab.id) !== tab.updatedAt) {
+          state.versions.set(tab.id, tab.updatedAt);
+        }
+      }
+      if (preferredActiveId && state.tabs.some((t) => t.id === preferredActiveId)) {
+        state.activeId = preferredActiveId;
+      } else if (data.activeId && state.tabs.some((t) => t.id === data.activeId)) {
+        state.activeId = data.activeId;
+      } else if (!state.tabs.some((t) => t.id === state.activeId)) {
+        state.activeId = state.tabs[0]?.id || "";
+      }
+      render();
+    } catch (err) {
+      showToast(`Sync failed: ${err.message}`);
+    }
+  }
+
+  async function uploadBrowserFiles(fileList) {
+    let opened = 0;
+    for (const file of fileList) {
+      try {
+        const content = await file.text();
+        const res = await api("/api/tabs/upload", {
+          method: "POST",
+          body: JSON.stringify({ name: file.name, content }),
+        });
+        state.tabs = res.tabs || [];
+        state.activeId = res.activeId || state.activeId;
+        state.versions.set(res.activeId, Date.now());
+        opened++;
+      } catch (err) {
+        showToast(`Could not open ${file.name}: ${err.message}`);
+      }
+    }
+    if (opened > 0) render();
+  }
+
+  // Native macOS bridge hooks
+  window.__md2htmlRefresh = (activeId) => {
+    refresh(activeId);
+  };
+  window.__md2htmlDragState = (active) => {
+    dropOverlayEl.classList.toggle("visible", Boolean(active));
+  };
+  window.__md2htmlMenuAction = (action) => {
+    if (action === "open") openFilesDialog();
+    else if (action === "save") downloadActiveHTML();
+    else if (action === "close") closeTab(state.activeId);
+    else if (action === "reload") reloadActive();
+    else if (action === "rename") startRename(state.activeId);
+  };
+  window.__md2htmlToast = (msg) => showToast(msg);
+
+  // Web drag-and-drop fallback (non-native browser view)
+  let dragDepth = 0;
+  window.addEventListener("dragenter", (e) => {
+    if (!e.dataTransfer?.types?.includes("Files")) return;
+    e.preventDefault();
+    dragDepth++;
+    dropOverlayEl.classList.add("visible");
+  });
+  window.addEventListener("dragover", (e) => {
+    if (!e.dataTransfer?.types?.includes("Files")) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "copy";
+  });
+  window.addEventListener("dragleave", (e) => {
+    if (dragDepth > 0) dragDepth--;
+    if (dragDepth === 0) dropOverlayEl.classList.remove("visible");
+  });
+  window.addEventListener("drop", (e) => {
+    dragDepth = 0;
+    dropOverlayEl.classList.remove("visible");
+    if (!e.dataTransfer?.files?.length) return;
+    e.preventDefault();
+    if (!nativeBridge()) {
+      uploadBrowserFiles(Array.from(e.dataTransfer.files));
+    }
+  });
+
+  // UI controls
+  document.getElementById("btn-open").addEventListener("click", openFilesDialog);
+  document.getElementById("btn-empty-open").addEventListener("click", openFilesDialog);
+  document.getElementById("btn-rename").addEventListener("click", () => startRename(state.activeId));
+  document.getElementById("btn-reload").addEventListener("click", reloadActive);
+  document.getElementById("btn-download").addEventListener("click", downloadActiveHTML);
+  activeTitleEl.addEventListener("dblclick", () => startRename(state.activeId));
+  fileInputEl.addEventListener("change", () => {
+    if (fileInputEl.files?.length) {
+      uploadBrowserFiles(Array.from(fileInputEl.files));
+    }
+  });
+
+  // Sidebar resizer
+  let resizing = false;
+  resizerEl.addEventListener("mousedown", (e) => {
+    e.preventDefault();
+    resizing = true;
+    resizerEl.classList.add("dragging");
+    document.body.style.cursor = "col-resize";
+    viewerEl.style.pointerEvents = "none";
+  });
+  window.addEventListener("mousemove", (e) => {
+    if (!resizing) return;
+    const width = Math.min(440, Math.max(200, e.clientX));
+    sidebarEl.style.width = `${width}px`;
+  });
+  window.addEventListener("mouseup", () => {
+    if (!resizing) return;
+    resizing = false;
+    resizerEl.classList.remove("dragging");
+    document.body.style.cursor = "";
+    viewerEl.style.pointerEvents = "";
+  });
+
+  refresh();
+})();

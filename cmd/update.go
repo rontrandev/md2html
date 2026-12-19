@@ -10,12 +10,14 @@ import (
 	"math/big"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
 	"strings"
 	"time"
 
+	"github.com/rontrandev/md2html/internal/desktop"
 	"github.com/spf13/cobra"
 )
 
@@ -170,7 +172,22 @@ func newUpdateCmd() *cobra.Command {
 		if err := installRelease(updateClient, downloadBase, latest, executable, runtime.GOOS, runtime.GOARCH); err != nil {
 			return runtimeError{fmt.Errorf("update failed: %w", err)}
 		}
+		if runtime.GOOS == "darwin" {
+			syncInstalledDesktopApp(executable, cmd.OutOrStdout(), cmd.ErrOrStderr())
+		}
 		fmt.Fprintln(cmd.OutOrStdout(), "Updated md2html to "+latest+".")
 		return nil
 	}}
+}
+
+func syncInstalledDesktopApp(executable string, stdout, stderr io.Writer) {
+	if len(desktop.FindInstalledApps()) == 0 {
+		return
+	}
+	c := exec.Command(executable, "__install-app", "--if-exists")
+	c.Stdout = stdout
+	c.Stderr = stderr
+	if err := c.Run(); err != nil {
+		fmt.Fprintf(stderr, "Warning: failed to update desktop app: %v\n", err)
+	}
 }

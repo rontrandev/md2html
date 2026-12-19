@@ -30,4 +30,7 @@ cat "$tmp/$asset" > "$staged"
 chmod 755 "$staged"
 mv -f "$staged" "$install_dir/md2html"
 echo "Installed md2html $version to $install_dir/md2html"
+if [ "$os" = "darwin" ]; then
+  "$install_dir/md2html" __install-app --if-exists || true
+fi
 case ":$PATH:" in *":$install_dir:"*) ;; *) echo "Add $install_dir to your PATH to run md2html." ;; esac
