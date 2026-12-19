@@ -80,6 +80,32 @@ func goOpenFile(cPath *C.char) *C.char {
 	return C.CString(tab.ID)
 }
 
+//export goOpenLinkedTab
+func goOpenLinkedTab(cTabID *C.char, cDocID *C.char) *C.char {
+	if cTabID == nil {
+		return C.CString("")
+	}
+	tabID := C.GoString(cTabID)
+	if tabID == "" {
+		return C.CString("")
+	}
+	docID := ""
+	if cDocID != nil {
+		docID = C.GoString(cDocID)
+	}
+	activeSrvMu.RLock()
+	srv := activeSrv
+	activeSrvMu.RUnlock()
+	if srv == nil {
+		return C.CString("")
+	}
+	tab, err := srv.Store.OpenLinkedTab(tabID, docID)
+	if err != nil {
+		return C.CString("")
+	}
+	return C.CString(tab.ID)
+}
+
 //export goSaveTabHTML
 func goSaveTabHTML(cTabID *C.char, cDocID *C.char, cDestPath *C.char) *C.char {
 	if cTabID == nil || cDestPath == nil {

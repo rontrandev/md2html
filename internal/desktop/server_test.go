@@ -396,3 +396,129 @@ func TestFinalReportExampleLinks(t *testing.T) {
 		}
 	}
 }
+
+func TestOpenLinkedTabAndAPI(t *testing.T) {
+	dir := t.TempDir()
+	rootPath := filepath.Join(dir, "root.md")
+	childPath := filepath.Join(dir, "child.md")
+	if err := os.WriteFile(rootPath, []byte("# Root\n\n[Child](child.md)\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(childPath, []byte("# Child\n\nContent.\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	srv, err := NewServer()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	rootTab, err := srv.Store.OpenFile(rootPath)
+	if err != nil {
+		t.Fatalf("OpenFile root failed: %v", err)
+	}
+	rootHTML, err := srv.Store.RenderViewHTML(rootTab.ID)
+	if err != nil {
+		t.Fatalf("RenderViewHTML failed: %v", err)
+	}
+	reLinked := regexp.MustCompile(`href="/api/tabs/` + regexp.QuoteMeta(rootTab.ID) + `/linked/([^"#]+)"`)
+	match := reLinked.FindSubmatch(rootHTML)
+	if match == nil {
+		t.Fatalf("expected rewritten link to child.md in:\n%s", rootHTML)
+	}
+	docID := string(match[1])
+
+	// OpenLinkedTab opens child as a new tab while keeping root tab.
+	childTab, err := srv.Store.OpenLinkedTab(rootTab.ID, docID)
+	if err != nil {
+		t.Fatalf("OpenLinkedTab failed: %v", err)
+	}
+	if childTab.ID == rootTab.ID || len(srv.Store.List()) != 2 {
+		t.Fatalf("expected 2 distinct tabs, got %d (childID=%s rootID=%s)", len(srv.Store.List()), childTab.ID, rootTab.ID)
+	}
+	if srv.Store.ActiveID() != childTab.ID {
+		t.Fatalf("expected child tab to be active")
+	}
+
+	// Opening the same linked doc again activates existing tab without duplicating.
+	childTabAgain, err := srv.Store.OpenLinkedTab(rootTab.ID, docID)
+	if err != nil {
+		t.Fatalf("second OpenLinkedTab failed: %v", err)
+	}
+	if childTabAgain.ID != childTab.ID || len(srv.Store.List()) != 2 {
+		t.Fatalf("expected existing child tab to be reused, got %d tabs", len(srv.Store.List()))
+	}
+
+	// Empty docID activates root tab.
+	activatedRoot, err := srv.Store.OpenLinkedTab(rootTab.ID, "")
+	if err != nil {
+		t.Fatalf("OpenLinkedTab empty docID failed: %v", err)
+	}
+	if activatedRoot.ID != rootTab.ID || srv.Store.ActiveID() != rootTab.ID {
+		t.Fatalf("expected root tab to be activated")
+	}
+
+	// Unknown tabID/docID returns error.
+	if _, err := srv.Store.OpenLinkedTab(rootTab.ID, "missing"); err == nil {
+		t.Fatalf("expected error for unknown docID")
+	}
+	if _, err := srv.Store.OpenLinkedTab("missing", ""); err == nil {
+		t.Fatalf("expected error for unknown tabID")
+	}
+
+	// HTTP endpoint enforces method (405).
+	req := httptest.NewRequest(http.MethodGet, srv.URL()+"api/tabs/open-link", nil)
+	req.Host = srv.host
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("expected 405 for GET /api/tabs/open-link, got %d", rec.Code)
+	}
+
+	// HTTP endpoint enforces token (403).
+	payload := `{"tabId":"` + rootTab.ID + `","docId":"` + docID + `"}`
+	req = httptest.NewRequest(http.MethodPost, srv.URL()+"api/tabs/open-link", strings.NewReader(payload))
+	req.Host = srv.host
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for missing token, got %d", rec.Code)
+	}
+
+	// Valid POST opens/activates the linked doc tab.
+	req = httptest.NewRequest(http.MethodPost, srv.URL()+"api/tabs/open-link", strings.NewReader(payload))
+	req.Host = srv.host
+	req.Header.Set("X-Desktop-Token", srv.token)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/tabs/open-link failed: %d %s", rec.Code, rec.Body.String())
+	}
+	var res struct {
+		Tab      TabSummary   `json:"tab"`
+		Tabs     []TabSummary `json:"tabs"`
+		ActiveID string       `json:"activeId"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil {
+		t.Fatal(err)
+	}
+	if res.ActiveID != childTab.ID || res.Tab.ID != childTab.ID || len(res.Tabs) != 2 {
+		t.Fatalf("unexpected open-link response: %+v", res)
+	}
+
+	// Unknown docId / tabId returns 404.
+	for _, body := range []string{
+		`{"tabId":"` + rootTab.ID + `","docId":"nonexistent"}`,
+		`{"tabId":"nonexistent","docId":""}`,
+	} {
+		req = httptest.NewRequest(http.MethodPost, srv.URL()+"api/tabs/open-link", strings.NewReader(body))
+		req.Host = srv.host
+		req.Header.Set("X-Desktop-Token", srv.token)
+		rec = httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("expected 404 for %s, got %d", body, rec.Code)
+		}
+	}
+}

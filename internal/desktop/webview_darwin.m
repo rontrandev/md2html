@@ -6,6 +6,7 @@
 #include <stdlib.h>
 
 extern char* goOpenFile(const char* path);
+extern char* goOpenLinkedTab(const char* tabID, const char* docID);
 extern char* goSaveTabHTML(const char* tabID, const char* docID, const char* destPath);
 
 static NSString* jsEscapeString(NSString* str) {
@@ -97,9 +98,19 @@ static NSArray<NSString*>* markdownPathsFromPasteboard(NSPasteboard* pb) {
     return YES;
 }
 
+- (void)willOpenMenu:(NSMenu*)menu withEvent:(NSEvent*)event {
+    [super willOpenMenu:menu withEvent:event];
+    for (NSMenuItem* item in menu.itemArray) {
+        if ([item.identifier isEqualToString:@"WKMenuItemIdentifierOpenLinkInNewWindow"] ||
+            [item.title isEqualToString:@"Open Link in New Window"]) {
+            item.title = @"Open Link in New Tab";
+        }
+    }
+}
+
 @end
 
-@interface MD2HTMLAppDelegate : NSObject <NSApplicationDelegate, WKScriptMessageHandler, WKNavigationDelegate>
+@interface MD2HTMLAppDelegate : NSObject <NSApplicationDelegate, WKScriptMessageHandler, WKNavigationDelegate, WKUIDelegate>
 @property (nonatomic, strong) NSWindow* window;
 @property (nonatomic, strong) MD2HTMLWebView* webView;
 @property (nonatomic, copy) NSString* baseURL;
@@ -277,6 +288,7 @@ static NSArray<NSString*>* markdownPathsFromPasteboard(NSPasteboard* pb) {
     self.webView = [[MD2HTMLWebView alloc] initWithFrame:self.window.contentView.bounds configuration:config];
     self.webView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
     self.webView.navigationDelegate = self;
+    self.webView.UIDelegate = self;
 
     __weak typeof(self) weakSelf = self;
     self.webView.onFilesDropped = ^(NSArray<NSString*>* paths) {
@@ -293,6 +305,90 @@ static NSArray<NSString*>* markdownPathsFromPasteboard(NSPasteboard* pb) {
 
     [self.window makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES];
+}
+
+- (void)openLinkURLInNewTab:(NSURL*)url {
+    if (!url) return;
+    NSURL* base = [NSURL URLWithString:self.baseURL];
+    BOOL sameScheme = base && url.scheme && [url.scheme.lowercaseString isEqualToString:base.scheme.lowercaseString];
+    BOOL sameHost = base && url.host && [url.host.lowercaseString isEqualToString:base.host.lowercaseString];
+    BOOL samePort = base && ((url.port == nil && base.port == nil) || (url.port != nil && [url.port isEqualToNumber:base.port]));
+    if (sameScheme && sameHost && samePort) {
+        NSArray<NSString*>* comps = url.pathComponents;
+        NSString* tabID = nil;
+        NSString* docID = nil;
+        if (comps.count == 6 &&
+            [comps[1] isEqualToString:@"api"] &&
+            [comps[2] isEqualToString:@"tabs"] &&
+            [comps[4] isEqualToString:@"linked"]) {
+            tabID = comps[3];
+            docID = comps[5];
+        } else if (comps.count == 5 &&
+                   [comps[1] isEqualToString:@"api"] &&
+                   [comps[2] isEqualToString:@"tabs"] &&
+                   [comps[4] isEqualToString:@"html"]) {
+            tabID = comps[3];
+            docID = @"";
+        }
+        if (tabID.length > 0) {
+            char* idPtr = goOpenLinkedTab(tabID.UTF8String, (docID ?: @"").UTF8String);
+            if (idPtr != NULL) {
+                NSString* newTabID = [NSString stringWithUTF8String:idPtr];
+                free(idPtr);
+                if (newTabID.length > 0) {
+                    NSString* hash = url.fragment.length > 0 ? [@"#" stringByAppendingString:url.fragment] : @"";
+                    if (self.pageReady) {
+                        NSString* js = [NSString stringWithFormat:@"window.__md2htmlOpenTab && window.__md2htmlOpenTab(%@, %@);",
+                                        jsEscapeString(newTabID), jsEscapeString(hash)];
+                        [self evalJS:js];
+                    } else {
+                        self.pendingActiveID = newTabID;
+                    }
+                    [self.window makeKeyAndOrderFront:nil];
+                    [self.window makeFirstResponder:self.webView];
+                }
+            }
+        }
+        return;
+    }
+    if (url.isFileURL && isMarkdownPath(url.path)) {
+        [self openPaths:@[url.path]];
+        return;
+    }
+    NSString* scheme = url.scheme.lowercaseString;
+    if ([scheme isEqualToString:@"http"] || [scheme isEqualToString:@"https"] || [scheme isEqualToString:@"mailto"]) {
+        [[NSWorkspace sharedWorkspace] openURL:url];
+    }
+}
+
+- (WKWebView*)webView:(WKWebView*)webView
+createWebViewWithConfiguration:(WKWebViewConfiguration*)configuration
+           forNavigationAction:(WKNavigationAction*)navigationAction
+                windowFeatures:(WKWindowFeatures*)windowFeatures {
+    (void)webView;
+    (void)configuration;
+    (void)windowFeatures;
+    NSURL* url = navigationAction.request.URL;
+    if (url) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self openLinkURLInNewTab:url];
+        });
+    }
+    return nil;
+}
+
+- (void)webView:(WKWebView*)webView
+decidePolicyForNavigationAction:(WKNavigationAction*)navigationAction
+                decisionHandler:(void (^)(WKNavigationActionPolicy))decisionHandler {
+    (void)webView;
+    if (navigationAction.navigationType == WKNavigationTypeLinkActivated &&
+        ((navigationAction.modifierFlags & NSEventModifierFlagCommand) != 0 || navigationAction.buttonNumber == 2) &&
+        navigationAction.request.URL) {
+        [self openLinkURLInNewTab:navigationAction.request.URL];
+        decisionHandler(WKNavigationActionPolicyCancel);
+        return;
+    }
+    decisionHandler(WKNavigationActionPolicyAllow);
 }
 
 - (void)webView:(WKWebView*)webView didFinishNavigation:(WKNavigation*)navigation {

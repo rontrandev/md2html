@@ -450,7 +450,6 @@ html, body {
 
 .viewer-frame.staging {
   z-index: 1;
-  pointer-events: none;
 }
 
 #viewer[hidden],

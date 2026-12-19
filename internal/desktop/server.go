@@ -250,6 +250,24 @@ func (s *Store) Reload(id string) (*Tab, error) {
 	return s.OpenFile(path)
 }
 
+// OpenLinkedTab opens a linked document as a top-level tab (or activates it if already open).
+// When docID is empty, it activates the root tab identified by tabID.
+func (s *Store) OpenLinkedTab(tabID, docID string) (*Tab, error) {
+	if docID != "" {
+		resolved, ok := s.resolveLinkedFile(tabID, docID)
+		if !ok {
+			return nil, errors.New("linked document not found")
+		}
+		return s.OpenFile(resolved)
+	}
+	tab, ok := s.Get(tabID)
+	if !ok {
+		return nil, errors.New("tab not found")
+	}
+	s.SetActive(tab.ID)
+	return tab, nil
+}
+
 // Close removes a tab by ID. Returns true if it existed.
 func (s *Store) Close(id string) bool {
 	s.mu.Lock()
@@ -660,6 +678,17 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		s.handleOpen(w, r)
 		return
+	case "/api/tabs/open-link":
+		if r.Method != http.MethodPost {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		if !s.validToken(r) {
+			http.Error(w, "Forbidden", http.StatusForbidden)
+			return
+		}
+		s.handleOpenLink(w, r)
+		return
 	case "/api/tabs/upload":
 		if r.Method != http.MethodPost {
 			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
@@ -724,6 +753,36 @@ func (s *Server) handleOpen(w http.ResponseWriter, r *http.Request) {
 		"tabs":     s.Store.List(),
 		"activeId": s.Store.ActiveID(),
 		"errors":   errs,
+	})
+}
+
+func (s *Server) handleOpenLink(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		TabID string `json:"tabId"`
+		DocID string `json:"docId"`
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
+	if err := dec.Decode(&body); err != nil {
+		http.Error(w, "Invalid request body", http.StatusBadRequest)
+		return
+	}
+	if body.TabID == "" {
+		http.Error(w, "Missing tabId", http.StatusBadRequest)
+		return
+	}
+	tab, err := s.Store.OpenLinkedTab(body.TabID, body.DocID)
+	if err != nil {
+		if err.Error() == "linked document not found" || err.Error() == "tab not found" {
+			http.Error(w, err.Error(), http.StatusNotFound)
+			return
+		}
+		http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+		return
+	}
+	s.writeJSON(w, http.StatusOK, map[string]any{
+		"tab":      tab.summary(),
+		"tabs":     s.Store.List(),
+		"activeId": tab.ID,
 	})
 }
 

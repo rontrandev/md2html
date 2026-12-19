@@ -171,6 +171,73 @@
     emptyEl.hidden = true;
   }
 
+  function applyTabHash(tabId, hash) {
+    const nextHash = hash || "";
+    const nav = getTabNav(tabId);
+    const cur = nav.entries[nav.index] || { docId: "", hash: "" };
+    if (nav.entries.length === 1 && cur.docId === "" && cur.hash === "") {
+      nav.entries[0] = { docId: "", hash: nextHash };
+    } else if (cur.docId !== "" || cur.hash !== nextHash) {
+      nav.entries = nav.entries.slice(0, nav.index + 1);
+      nav.entries.push({ docId: "", hash: nextHash });
+      nav.index = nav.entries.length - 1;
+    }
+  }
+
+  async function openLinkInNewTab(tabId, docId, hash) {
+    try {
+      const res = await api("/api/tabs/open-link", {
+        method: "POST",
+        body: JSON.stringify({ tabId, docId: docId || "" }),
+      });
+      state.tabs = res.tabs || [];
+      state.activeId = res.activeId || state.activeId;
+      if (res.tab?.id) {
+        state.versions.set(res.tab.id, res.tab.updatedAt || Date.now());
+      }
+      if (state.activeId) {
+        applyTabHash(state.activeId, hash || "");
+      }
+      render();
+    } catch (err) {
+      showToast(`Could not open link: ${err.message}`);
+    }
+  }
+
+  function attachViewerLinkHandlers(iframe) {
+    let doc;
+    try {
+      doc = iframe.contentDocument;
+    } catch (_) {
+      return;
+    }
+    if (!doc || doc.__md2htmlLinksBound) return;
+    doc.__md2htmlLinksBound = true;
+
+    const handleNewTabClick = (e) => {
+      const isCmdClick = e.type === "click" && e.button === 0 && (e.metaKey || e.ctrlKey);
+      const isMiddleClick = e.type === "auxclick" && e.button === 1;
+      if (!isCmdClick && !isMiddleClick) return;
+      const link = e.target?.closest?.("a[href]");
+      if (!link) return;
+      let url;
+      try {
+        url = new URL(link.href, doc.baseURI);
+      } catch (_) {
+        return;
+      }
+      if (url.origin !== window.location.origin) return;
+      const parsed = parseViewerLocation(url.pathname || "");
+      if (!parsed) return;
+      e.preventDefault();
+      e.stopPropagation();
+      openLinkInNewTab(parsed.tabId, parsed.docId, url.hash || "");
+    };
+
+    doc.addEventListener("click", handleNewTabClick);
+    doc.addEventListener("auxclick", handleNewTabClick);
+  }
+
   function handleViewerNavigation(iframe) {
     if (iframe !== viewerEl) return;
     let loc;
@@ -184,6 +251,7 @@
     if (!parsed) return;
 
     iframe.dataset.src = (loc.pathname || "") + (loc.search || "") + (loc.hash || "");
+    attachViewerLinkHandlers(iframe);
 
     const nav = getTabNav(parsed.tabId);
     const cur = nav.entries[nav.index] || { docId: "", hash: "" };
@@ -398,12 +466,18 @@
           stagingViewerEl = null;
           if (prev && prev !== next) {
             prev.classList.remove("active");
-            requestAnimationFrame(() => {
-              prev.src = "about:blank";
-              prev.remove();
-            });
+            prev.src = "about:blank";
+            prev.remove();
+          }
+          void next.offsetHeight;
+          if (!state.editingId) {
+            try {
+              next.focus({ preventScroll: true });
+              next.contentWindow?.focus();
+            } catch (_) {}
           }
           navigatingHistory = false;
+          attachViewerLinkHandlers(next);
           next.addEventListener("load", () => handleViewerNavigation(next));
         });
       });
@@ -551,7 +625,7 @@
     a.remove();
   }
 
-  async function refresh(preferredActiveId) {
+  async function refresh(preferredActiveId, preferredHash) {
     try {
       const prevMap = new Map(state.tabs.map((t) => [t.id, t.updatedAt]));
       const data = await api("/api/tabs");
@@ -567,6 +641,9 @@
         state.activeId = data.activeId;
       } else if (!state.tabs.some((t) => t.id === state.activeId)) {
         state.activeId = state.tabs[0]?.id || "";
+      }
+      if (typeof preferredHash === "string" && state.activeId) {
+        applyTabHash(state.activeId, preferredHash);
       }
       render();
     } catch (err) {
@@ -597,6 +674,9 @@
   // Native macOS bridge hooks
   window.__md2htmlRefresh = (activeId) => {
     refresh(activeId);
+  };
+  window.__md2htmlOpenTab = (activeId, hash) => {
+    refresh(activeId, typeof hash === "string" ? hash : "");
   };
   window.__md2htmlDragState = (active) => {
     dropOverlayEl.classList.toggle("visible", Boolean(active));
