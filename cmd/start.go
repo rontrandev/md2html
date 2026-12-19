@@ -84,7 +84,7 @@ func newDesktopCmd() *cobra.Command {
 		Short:  "Run the md2html desktop app process",
 		Hidden: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := desktop.Run(args); err != nil {
+			if err := desktop.Run(args, resolveVersion()); err != nil {
 				return runtimeError{err: err}
 			}
 			return nil

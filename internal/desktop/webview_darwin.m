@@ -9,6 +9,7 @@ extern char* goOpenFile(const char* path);
 extern char* goOpenLinkedTab(const char* tabID, const char* docID);
 extern int goCountLinkedDocs(const char* tabID, const char* docID);
 extern char* goSaveTabHTML(const char* tabID, const char* docID, const char* destPath, int includeLinked);
+extern int goPrepareRestart(void);
 
 static NSString* jsEscapeString(NSString* str) {
     if (!str) return @"\"\"";
@@ -116,6 +117,7 @@ static NSArray<NSString*>* markdownPathsFromPasteboard(NSPasteboard* pb) {
 @property (nonatomic, strong) MD2HTMLWebView* webView;
 @property (nonatomic, copy) NSString* baseURL;
 @property (nonatomic, copy) NSString* pendingActiveID;
+@property (nonatomic, copy) NSString* initialTheme;
 @property (nonatomic, assign) BOOL pageReady;
 @end
 
@@ -128,6 +130,8 @@ static NSArray<NSString*>* markdownPathsFromPasteboard(NSPasteboard* pb) {
     NSMenuItem* appMenuItem = [[NSMenuItem alloc] init];
     NSMenu* appMenu = [[NSMenu alloc] init];
     [appMenu addItemWithTitle:@"About md2html" action:@selector(orderFrontStandardAboutPanel:) keyEquivalent:@""];
+    [appMenu addItem:[NSMenuItem separatorItem]];
+    [appMenu addItemWithTitle:@"Settings…" action:@selector(menuOpenSettings:) keyEquivalent:@","];
     [appMenu addItem:[NSMenuItem separatorItem]];
     [appMenu addItemWithTitle:@"Hide md2html" action:@selector(hide:) keyEquivalent:@"h"];
     NSMenuItem* hideOthers = [appMenu addItemWithTitle:@"Hide Others" action:@selector(hideOtherApplications:) keyEquivalent:@"h"];
@@ -293,6 +297,17 @@ static NSArray<NSString*>* markdownPathsFromPasteboard(NSPasteboard* pb) {
     }];
 }
 
+- (void)applyTheme:(NSString*)theme {
+    if ([theme isEqualToString:@"dark"]) {
+        NSApp.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+    } else if ([theme isEqualToString:@"light"]) {
+        NSApp.appearance = [NSAppearance appearanceNamed:NSAppearanceNameAqua];
+    } else {
+        NSApp.appearance = nil;
+    }
+}
+
+- (void)menuOpenSettings:(id)sender { (void)sender; [self evalJS:@"window.__md2htmlMenuAction && window.__md2htmlMenuAction('settings');"]; }
 - (void)menuOpenFiles:(id)sender { (void)sender; [self showOpenPanel]; }
 - (void)menuSaveHTML:(id)sender { (void)sender; [self evalJS:@"window.__md2htmlMenuAction && window.__md2htmlMenuAction('save');"]; }
 - (void)menuCloseTab:(id)sender { (void)sender; [self evalJS:@"window.__md2htmlMenuAction && window.__md2htmlMenuAction('close');"]; }
@@ -302,6 +317,7 @@ static NSArray<NSString*>* markdownPathsFromPasteboard(NSPasteboard* pb) {
 - (void)applicationDidFinishLaunching:(NSNotification*)notification {
     (void)notification;
     [self buildMainMenu];
+    [self applyTheme:self.initialTheme];
 
     NSRect frame = NSMakeRect(0, 0, 1200, 800);
     NSWindowStyleMask style = NSWindowStyleMaskTitled |
@@ -452,6 +468,17 @@ decidePolicyForNavigationAction:(WKNavigationAction*)navigationAction
         if (tabID.length > 0) {
             [self promptAndSaveTab:tabID docID:docID filename:filename];
         }
+    } else if ([action isEqualToString:@"setTheme"]) {
+        NSString* theme = [body[@"theme"] isKindOfClass:[NSString class]] ? body[@"theme"] : @"system";
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self applyTheme:theme];
+        });
+    } else if ([action isEqualToString:@"restartApp"]) {
+        if (goPrepareRestart() != 0) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [NSApp terminate:nil];
+            });
+        }
     }
 }
 
@@ -483,7 +510,7 @@ decidePolicyForNavigationAction:(WKNavigationAction*)navigationAction
 
 @end
 
-void runDesktopApp(const char* url, const char* initialActiveID) {
+void runDesktopApp(const char* url, const char* initialActiveID, const char* initialTheme) {
     @autoreleasepool {
         NSApplication* app = [NSApplication sharedApplication];
         [app setActivationPolicy:NSApplicationActivationPolicyRegular];
@@ -492,6 +519,11 @@ void runDesktopApp(const char* url, const char* initialActiveID) {
         delegate.baseURL = url ? [NSString stringWithUTF8String:url] : @"http://127.0.0.1/";
         if (initialActiveID && initialActiveID[0] != '\0') {
             delegate.pendingActiveID = [NSString stringWithUTF8String:initialActiveID];
+        }
+        if (initialTheme && initialTheme[0] != '\0') {
+            delegate.initialTheme = [NSString stringWithUTF8String:initialTheme];
+        } else {
+            delegate.initialTheme = @"system";
         }
         app.delegate = delegate;
         [app run];

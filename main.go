@@ -19,7 +19,7 @@ func main() {
 			}
 			files = append(files, arg)
 		}
-		if err := desktop.Run(files); err != nil {
+		if err := desktop.Run(files, cmd.CurrentVersion()); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}

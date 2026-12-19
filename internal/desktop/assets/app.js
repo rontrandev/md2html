@@ -8,6 +8,12 @@
     nav: new Map(),
     linkMeta: new Map(),
     scrollPositions: new Map(),
+    theme: document.documentElement.dataset.theme || "system",
+    version: "dev",
+    nativeApp: Boolean(window.webkit?.messageHandlers?.md2html),
+    settingsOpen: false,
+    updateCheck: null,
+    updateBusy: false,
   };
 
   let navigatingHistory = false;
@@ -29,6 +35,15 @@
   const fileInputEl = document.getElementById("file-input");
   const sidebarEl = document.getElementById("sidebar");
   const resizerEl = document.getElementById("resizer");
+  const settingsModalEl = document.getElementById("settings-modal");
+  const settingsVersionEl = document.getElementById("settings-version");
+  const updateStatusEl = document.getElementById("update-status");
+  const btnSettingsEl = document.getElementById("btn-settings");
+  const btnSettingsCloseEl = document.getElementById("btn-settings-close");
+  const btnCheckUpdateEl = document.getElementById("btn-check-update");
+  const btnApplyUpdateEl = document.getElementById("btn-apply-update");
+  const btnRestartAppEl = document.getElementById("btn-restart-app");
+  const themeChoiceEls = Array.from(document.querySelectorAll("[data-theme-choice]"));
 
   let toastTimer = null;
   function showToast(message) {
@@ -243,6 +258,180 @@
     }
   }
 
+  function syncIframeTheme(iframe, theme) {
+    if (!iframe) return;
+    try {
+      const doc = iframe.contentDocument;
+      if (!doc?.documentElement) return;
+      if (theme === "system") {
+        delete doc.documentElement.dataset.theme;
+      } else {
+        doc.documentElement.dataset.theme = theme;
+      }
+      const buttons = doc.querySelectorAll(".theme-picker button[data-theme-mode]");
+      for (const btn of buttons) {
+        btn.setAttribute("aria-pressed", String(btn.dataset.themeMode === theme));
+      }
+    } catch (_) {}
+  }
+
+  function applyTheme(theme) {
+    const normalized = theme === "light" || theme === "dark" ? theme : "system";
+    state.theme = normalized;
+    if (normalized === "system") {
+      delete document.documentElement.dataset.theme;
+    } else {
+      document.documentElement.dataset.theme = normalized;
+    }
+    try {
+      localStorage.setItem("md-to-html-appearance", normalized);
+    } catch (_) {}
+    for (const btn of themeChoiceEls) {
+      const active = btn.dataset.themeChoice === normalized;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-checked", String(active));
+    }
+    syncIframeTheme(viewerEl, normalized);
+    syncIframeTheme(stagingViewerEl, normalized);
+    nativeBridge()?.postMessage({ action: "setTheme", theme: normalized });
+  }
+
+  function setUpdateStatus(message, tone = "") {
+    updateStatusEl.textContent = message;
+    updateStatusEl.className = "update-status" + (tone ? ` ${tone}` : "");
+  }
+
+  function setUpdateBusy(busy) {
+    state.updateBusy = busy;
+    btnCheckUpdateEl.disabled = busy;
+    btnApplyUpdateEl.disabled = busy;
+  }
+
+  function openSettings() {
+    state.settingsOpen = true;
+    settingsModalEl.hidden = false;
+    btnSettingsCloseEl.focus();
+  }
+
+  function closeSettings() {
+    state.settingsOpen = false;
+    settingsModalEl.hidden = true;
+  }
+
+  async function loadSettings() {
+    try {
+      const data = await api("/api/settings");
+      if (data.version) {
+        state.version = data.version;
+        settingsVersionEl.textContent = `Version ${data.version}`;
+      }
+      if (typeof data.nativeApp === "boolean") {
+        state.nativeApp = data.nativeApp;
+      }
+      applyTheme(data.theme || "system");
+    } catch (_) {
+      applyTheme(state.theme);
+    }
+  }
+
+  async function selectTheme(theme) {
+    const prev = state.theme;
+    applyTheme(theme);
+    try {
+      const updated = await api("/api/settings", {
+        method: "PATCH",
+        body: JSON.stringify({ theme }),
+      });
+      if (updated?.theme && updated.theme !== state.theme) {
+        applyTheme(updated.theme);
+      }
+    } catch (err) {
+      applyTheme(prev);
+      showToast(`Could not save theme: ${err.message}`);
+    }
+  }
+
+  async function checkForUpdates() {
+    if (state.updateBusy) return;
+    setUpdateBusy(true);
+    btnApplyUpdateEl.hidden = true;
+    btnRestartAppEl.hidden = true;
+    setUpdateStatus("Checking for updates…");
+    try {
+      const res = await api("/api/update/check", { method: "POST" });
+      state.updateCheck = res;
+      if (res.currentVersion) {
+        state.version = res.currentVersion;
+        settingsVersionEl.textContent = `Version ${res.currentVersion}`;
+      }
+      if (res.updateAvailable) {
+        if (res.isDev) {
+          setUpdateStatus(`Latest release is ${res.latestVersion}. You are running a development build.`);
+        } else {
+          setUpdateStatus(`New version available: ${res.latestVersion} (current: ${res.currentVersion}).`, "success");
+        }
+        btnApplyUpdateEl.textContent = `Update to ${res.latestVersion}`;
+        btnApplyUpdateEl.hidden = false;
+      } else {
+        setUpdateStatus(`You're up to date (${res.currentVersion}).`, "success");
+      }
+    } catch (err) {
+      setUpdateStatus(`Failed to check for updates: ${err.message}`, "error");
+    } finally {
+      setUpdateBusy(false);
+    }
+  }
+
+  async function applyUpdate() {
+    if (state.updateBusy) return;
+    setUpdateBusy(true);
+    btnRestartAppEl.hidden = true;
+    const targetLabel = state.updateCheck?.latestVersion || "latest version";
+    setUpdateStatus(`Downloading and installing ${targetLabel}…`);
+    try {
+      const res = await api("/api/update/apply", { method: "POST" });
+      if (res.alreadyUpToDate) {
+        btnApplyUpdateEl.hidden = true;
+        setUpdateStatus(res.message || `You're up to date (${res.version}).`, "success");
+        return;
+      }
+      btnApplyUpdateEl.hidden = true;
+      setUpdateStatus(
+        res.restartAvailable
+          ? `${res.message} Restart to finish applying the update.`
+          : res.message,
+        "success"
+      );
+      if (res.restartAvailable && nativeBridge()) {
+        btnRestartAppEl.hidden = false;
+      }
+      showToast(res.message);
+    } catch (err) {
+      setUpdateStatus(`Update failed: ${err.message}`, "error");
+    } finally {
+      setUpdateBusy(false);
+    }
+  }
+
+  function restartApp() {
+    const bridge = nativeBridge();
+    if (bridge) {
+      bridge.postMessage({ action: "restartApp" });
+    }
+  }
+
+  function handleGlobalKeydown(e) {
+    if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key === ",") {
+      e.preventDefault();
+      openSettings();
+      return;
+    }
+    if (e.key === "Escape" && state.settingsOpen) {
+      e.preventDefault();
+      closeSettings();
+    }
+  }
+
   function attachViewerLinkHandlers(iframe) {
     let doc;
     try {
@@ -275,6 +464,7 @@
 
     doc.addEventListener("click", handleNewTabClick);
     doc.addEventListener("auxclick", handleNewTabClick);
+    doc.addEventListener("keydown", handleGlobalKeydown);
     try {
       iframe.contentWindow?.addEventListener("scroll", () => saveIframeScroll(iframe), { passive: true });
     } catch (_) {}
@@ -492,6 +682,7 @@
     next.dataset.src = targetSrc;
     next.addEventListener("load", () => {
       if (seq !== loadSeq) return;
+      syncIframeTheme(next, state.theme);
       const savedPos = scrollKeyToRestore ? state.scrollPositions.get(scrollKeyToRestore) : null;
       const needsRestore = Boolean(savedPos && (savedPos.x > 0 || savedPos.y > 0));
       if (needsRestore) {
@@ -801,6 +992,7 @@
     else if (action === "close") closeTab(state.activeId);
     else if (action === "reload") reloadActive();
     else if (action === "rename") startRename(state.activeId);
+    else if (action === "settings") openSettings();
   };
   window.__md2htmlToast = (msg) => showToast(msg);
 
@@ -840,6 +1032,18 @@
   document.getElementById("btn-reload").addEventListener("click", reloadActive);
   document.getElementById("btn-download").addEventListener("click", downloadActiveHTML);
   activeTitleEl.addEventListener("dblclick", () => startRename(state.activeId));
+  btnSettingsEl.addEventListener("click", openSettings);
+  btnSettingsCloseEl.addEventListener("click", closeSettings);
+  settingsModalEl.addEventListener("click", (e) => {
+    if (e.target === settingsModalEl) closeSettings();
+  });
+  for (const btn of themeChoiceEls) {
+    btn.addEventListener("click", () => selectTheme(btn.dataset.themeChoice));
+  }
+  btnCheckUpdateEl.addEventListener("click", checkForUpdates);
+  btnApplyUpdateEl.addEventListener("click", applyUpdate);
+  btnRestartAppEl.addEventListener("click", restartApp);
+  window.addEventListener("keydown", handleGlobalKeydown);
   fileInputEl.addEventListener("change", () => {
     if (fileInputEl.files?.length) {
       uploadBrowserFiles(Array.from(fileInputEl.files));
@@ -870,5 +1074,6 @@
     if (stagingViewerEl) stagingViewerEl.style.pointerEvents = "";
   });
 
+  loadSettings();
   refresh();
 })();

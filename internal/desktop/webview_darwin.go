@@ -8,7 +8,7 @@ package desktop
 
 #include <stdlib.h>
 
-extern void runDesktopApp(const char* url, const char* initialActiveID);
+extern void runDesktopApp(const char* url, const char* initialActiveID, const char* initialTheme);
 */
 import "C"
 
@@ -25,10 +25,14 @@ var (
 )
 
 // Run launches the native macOS WKWebView desktop application and blocks until it quits.
-func Run(initialFiles []string) error {
+func Run(initialFiles []string, version string) error {
 	runtime.LockOSThread()
 
-	srv, err := NewServer()
+	srv, err := NewServerWithOptions(ServerOptions{
+		Version:      version,
+		SettingsPath: DefaultSettingsPath(),
+		NativeApp:    true,
+	})
 	if err != nil {
 		return err
 	}
@@ -54,8 +58,10 @@ func Run(initialFiles []string) error {
 	defer C.free(unsafe.Pointer(cURL))
 	cActive := C.CString(srv.Store.ActiveID())
 	defer C.free(unsafe.Pointer(cActive))
+	cTheme := C.CString(srv.Settings.Get().Theme)
+	defer C.free(unsafe.Pointer(cTheme))
 
-	C.runDesktopApp(cURL, cActive)
+	C.runDesktopApp(cURL, cActive, cTheme)
 	return nil
 }
 
@@ -151,4 +157,25 @@ func goSaveTabHTML(cTabID *C.char, cDocID *C.char, cDestPath *C.char, cIncludeLi
 		return C.CString(err.Error())
 	}
 	return C.CString("")
+}
+
+//export goPrepareRestart
+func goPrepareRestart() C.int {
+	activeSrvMu.RLock()
+	srv := activeSrv
+	activeSrvMu.RUnlock()
+	if srv == nil || srv.Updater == nil {
+		return 0
+	}
+	tabs := srv.Store.List()
+	paths := make([]string, 0, len(tabs))
+	for _, t := range tabs {
+		if strings.TrimSpace(t.Path) != "" {
+			paths = append(paths, t.Path)
+		}
+	}
+	if err := srv.Updater.PrepareRestart(paths); err != nil {
+		return 0
+	}
+	return 1
 }

@@ -699,3 +699,120 @@ func TestDownloadLinkedHTML(t *testing.T) {
 		t.Fatalf("expected sub/nested.html in zip to link to ../root.html")
 	}
 }
+
+func TestServerSettingsAndUpdateRoutes(t *testing.T) {
+	settingsPath := filepath.Join(t.TempDir(), "settings.json")
+	srv, err := NewServerWithOptions(ServerOptions{
+		Version:      "v1.0.0",
+		SettingsPath: settingsPath,
+		NativeApp:    true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+
+	// Default GET /api/settings
+	req := httptest.NewRequest(http.MethodGet, srv.URL()+"api/settings", nil)
+	req.Host = srv.host
+	rec := httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/settings status = %d", rec.Code)
+	}
+	var cfg struct {
+		Theme     string `json:"theme"`
+		Version   string `json:"version"`
+		NativeApp bool   `json:"nativeApp"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &cfg); err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Theme != ThemeSystem || cfg.Version != "v1.0.0" || !cfg.NativeApp {
+		t.Fatalf("unexpected settings response: %+v", cfg)
+	}
+
+	// PATCH without token is forbidden
+	req = httptest.NewRequest(http.MethodPatch, srv.URL()+"api/settings", strings.NewReader(`{"theme":"dark"}`))
+	req.Host = srv.host
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 without token, got %d", rec.Code)
+	}
+
+	// PATCH with invalid theme returns 400
+	req = httptest.NewRequest(http.MethodPatch, srv.URL()+"api/settings", strings.NewReader(`{"theme":"invalid"}`))
+	req.Host = srv.host
+	req.Header.Set("X-Desktop-Token", srv.token)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid theme, got %d", rec.Code)
+	}
+
+	// PATCH dark succeeds and updates rendered index.html
+	req = httptest.NewRequest(http.MethodPatch, srv.URL()+"api/settings", strings.NewReader(`{"theme":"dark"}`))
+	req.Host = srv.host
+	req.Header.Set("X-Desktop-Token", srv.token)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for PATCH dark, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	req = httptest.NewRequest(http.MethodGet, srv.URL(), nil)
+	req.Host = srv.host
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `<html lang="en" data-theme="dark">`) {
+		t.Fatalf("expected index.html to carry data-theme=\"dark\", got %d", rec.Code)
+	}
+
+	// Update routes require token
+	req = httptest.NewRequest(http.MethodPost, srv.URL()+"api/update/check", nil)
+	req.Host = srv.host
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for update check without token, got %d", rec.Code)
+	}
+
+	mockClient := newMockUpdateClient("v1.0.0", []byte("bin"), true)
+	srv.Updater.checkClient = mockClient
+	srv.Updater.downloadClient = mockClient
+	srv.Updater.releaseAPI = "https://example.test/latest"
+	srv.Updater.downloadBase = "https://example.test"
+
+	req = httptest.NewRequest(http.MethodPost, srv.URL()+"api/update/check", nil)
+	req.Host = srv.host
+	req.Header.Set("X-Desktop-Token", srv.token)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for update check, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var checkRes UpdateCheckResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &checkRes); err != nil {
+		t.Fatal(err)
+	}
+	if checkRes.UpdateAvailable || checkRes.LatestVersion != "v1.0.0" {
+		t.Fatalf("unexpected check result: %+v", checkRes)
+	}
+
+	req = httptest.NewRequest(http.MethodPost, srv.URL()+"api/update/apply", nil)
+	req.Host = srv.host
+	req.Header.Set("X-Desktop-Token", srv.token)
+	rec = httptest.NewRecorder()
+	srv.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for update apply up-to-date, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var applyRes UpdateApplyResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &applyRes); err != nil {
+		t.Fatal(err)
+	}
+	if applyRes.Updated || !applyRes.AlreadyUpToDate {
+		t.Fatalf("unexpected apply result: %+v", applyRes)
+	}
+}

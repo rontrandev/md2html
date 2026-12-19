@@ -803,18 +803,34 @@ func extractPreview(data []byte) string {
 	return snippet
 }
 
+// ServerOptions configures optional desktop server settings.
+type ServerOptions struct {
+	Version      string
+	SettingsPath string
+	NativeApp    bool
+}
+
 // Server serves the desktop app UI and API over loopback HTTP.
 type Server struct {
-	Store    *Store
-	host     string
-	token    string
-	listener net.Listener
-	httpSrv  *http.Server
-	indexTpl *template.Template
+	Store     *Store
+	Settings  *SettingsStore
+	Updater   *UpdateService
+	Version   string
+	NativeApp bool
+	host      string
+	token     string
+	listener  net.Listener
+	httpSrv   *http.Server
+	indexTpl  *template.Template
 }
 
 // NewServer binds a loopback HTTP server and prepares the desktop UI routes.
 func NewServer() (*Server, error) {
+	return NewServerWithOptions(ServerOptions{})
+}
+
+// NewServerWithOptions binds a loopback HTTP server with explicit version, settings, and runtime options.
+func NewServerWithOptions(opts ServerOptions) (*Server, error) {
 	tpl, err := template.ParseFS(uiAssets, "assets/index.html")
 	if err != nil {
 		return nil, err
@@ -823,18 +839,26 @@ func NewServer() (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
+	version := strings.TrimSpace(opts.Version)
+	if version == "" {
+		version = "dev"
+	}
 	s := &Server{
-		Store:    NewStore(),
-		host:     listener.Addr().String(),
-		token:    rand.Text(),
-		listener: listener,
-		indexTpl: tpl,
+		Store:     NewStore(),
+		Settings:  NewSettingsStore(opts.SettingsPath),
+		Updater:   NewUpdateService(version, opts.NativeApp),
+		Version:   version,
+		NativeApp: opts.NativeApp,
+		host:      listener.Addr().String(),
+		token:     rand.Text(),
+		listener:  listener,
+		indexTpl:  tpl,
 	}
 	s.httpSrv = &http.Server{
 		Handler:           s,
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
-		WriteTimeout:      30 * time.Second,
+		WriteTimeout:      2 * time.Minute,
 		IdleTimeout:       60 * time.Second,
 	}
 	return s, nil
@@ -873,7 +897,38 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_ = s.indexTpl.Execute(w, struct{ Token string }{Token: s.token})
+		_ = s.indexTpl.Execute(w, struct {
+			Token string
+			Theme string
+		}{
+			Token: s.token,
+			Theme: s.Settings.Get().Theme,
+		})
+		return
+	case "/api/settings":
+		s.handleSettings(w, r)
+		return
+	case "/api/update/check":
+		if r.Method != http.MethodPost {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		if !s.validToken(r) {
+			http.Error(w, "Forbidden", http.StatusForbidden)
+			return
+		}
+		s.handleUpdateCheck(w)
+		return
+	case "/api/update/apply":
+		if r.Method != http.MethodPost {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		if !s.validToken(r) {
+			http.Error(w, "Forbidden", http.StatusForbidden)
+			return
+		}
+		s.handleUpdateApply(w)
 		return
 	case "/assets/app.css":
 		s.serveAsset(w, r, "assets/app.css", "text/css; charset=utf-8")
@@ -970,6 +1025,65 @@ func (s *Server) writeJSON(w http.ResponseWriter, status int, payload any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(payload)
+}
+
+func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		cfg := s.Settings.Get()
+		s.writeJSON(w, http.StatusOK, map[string]any{
+			"theme":     cfg.Theme,
+			"version":   s.Version,
+			"nativeApp": s.NativeApp,
+		})
+	case http.MethodPatch:
+		if !s.validToken(r) {
+			http.Error(w, "Forbidden", http.StatusForbidden)
+			return
+		}
+		var body struct {
+			Theme string `json:"theme"`
+		}
+		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
+		if err := dec.Decode(&body); err != nil {
+			http.Error(w, "Invalid request body", http.StatusBadRequest)
+			return
+		}
+		updated, err := s.Settings.SetTheme(body.Theme)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		s.writeJSON(w, http.StatusOK, map[string]any{
+			"theme":     updated.Theme,
+			"version":   s.Version,
+			"nativeApp": s.NativeApp,
+		})
+	default:
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+func (s *Server) handleUpdateCheck(w http.ResponseWriter) {
+	res, err := s.Updater.Check()
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadGateway)
+		return
+	}
+	s.writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleUpdateApply(w http.ResponseWriter) {
+	res, err := s.Updater.Apply()
+	if err != nil {
+		if errors.Is(err, ErrUpdateInProgress) {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
+		http.Error(w, err.Error(), http.StatusBadGateway)
+		return
+	}
+	s.writeJSON(w, http.StatusOK, res)
 }
 
 func (s *Server) handleOpen(w http.ResponseWriter, r *http.Request) {
