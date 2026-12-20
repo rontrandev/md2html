@@ -35,7 +35,7 @@ func Execute(args []string, stdout, stderr io.Writer) int {
 
 func run(args []string, stdout, stderr io.Writer, browser func(string) error) int {
 	for _, arg := range args {
-		if arg == "update" || arg == "version" || arg == "completion" || arg == "--help" || arg == "-h" || arg == "--version" || arg == "-v" || strings.HasPrefix(arg, "__complete") {
+		if arg == "start" || arg == "__desktop" || arg == "__install-app" || arg == "update" || arg == "version" || arg == "completion" || arg == "--help" || arg == "-h" || arg == "--version" || arg == "-v" || strings.HasPrefix(arg, "__complete") {
 			goto execute
 		}
 	}
@@ -105,7 +105,7 @@ func NewRootCmd(browser func(string) error) *cobra.Command {
 	rootCmd.Flags().StringVarP(&out, "output", "o", "", "output file or existing directory")
 	_ = rootCmd.MarkFlagFilename("output", "html", "htm")
 	rootCmd.Flags().BoolVarP(&force, "force", "f", false, "replace an existing output")
-	rootCmd.AddCommand(newServeCmd(&common, browser), newVersionCmd(), newUpdateCmd())
+	rootCmd.AddCommand(newServeCmd(&common, browser), newStartCmd(), newDesktopCmd(), newInstallAppCmd(), newVersionCmd(), newUpdateCmd())
 
 	return rootCmd
 }

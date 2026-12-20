@@ -5,7 +5,7 @@ on:
 permissions:
   contents: write
 jobs:
-  release:
+  build-linux:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6.0.3
@@ -13,17 +13,49 @@ jobs:
         with:
           go-version-file: go.mod
       - run: go test ./...
-      - name: Build binaries
+      - name: Build Linux binaries
         env:
           RELEASE_VERSION: ${{ github.ref_name }}
         run: |
           mkdir dist
-          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
-            os=${target%/*}
-            arch=${target#*/}
-            CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -trimpath -ldflags "-s -w -X github.com/rontrandev/md2html/cmd.Version=$RELEASE_VERSION" -o "dist/md2html_${os}_${arch}" .
+          for arch in amd64 arm64; do
+            CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -ldflags "-s -w -X github.com/rontrandev/md2html/cmd.Version=$RELEASE_VERSION" -o "dist/md2html_linux_${arch}" .
           done
-          (cd dist && sha256sum md2html_* > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-linux
+          path: dist/*
+
+  build-darwin:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v6.0.3
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go test ./...
+      - name: Build macOS binaries with embedded desktop app
+        env:
+          RELEASE_VERSION: ${{ github.ref_name }}
+        run: |
+          mkdir dist
+          CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags "-s -w -X github.com/rontrandev/md2html/cmd.Version=$RELEASE_VERSION" -o "dist/md2html_darwin_arm64" .
+          CGO_ENABLED=1 GOOS=darwin GOARCH=amd64 GOARCH_FLAG="-arch x86_64" CC="clang -arch x86_64" CGO_CFLAGS="-arch x86_64" CGO_LDFLAGS="-arch x86_64" go build -trimpath -ldflags "-s -w -X github.com/rontrandev/md2html/cmd.Version=$RELEASE_VERSION" -o "dist/md2html_darwin_amd64" .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-darwin
+          path: dist/*
+
+  release:
+    needs: [build-linux, build-darwin]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Generate checksums
+        run: (cd dist && sha256sum md2html_* > SHA256SUMS)
       - uses: softprops/action-gh-release@v2
         with:
           files: dist/*

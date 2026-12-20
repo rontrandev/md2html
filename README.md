@@ -33,6 +33,27 @@ Local links to existing Markdown files are exported recursively, and their links
 
 The HTML includes its own styles and scripts, including Mermaid when the document contains diagrams. Relative links and images resolve from the exported file's location. Remote images still load from their original URLs.
 
+## Desktop App (macOS)
+
+Launch the native macOS viewer directly from the CLI:
+
+```sh
+md2html start
+```
+
+You can also pass one or more Markdown files to open immediately:
+
+```sh
+md2html start notes.md plan.md
+```
+
+- On first launch, `md2html start` installs `MD2HTML.app` into `/Applications` (or `~/Applications` if `/Applications` is not writable) so you can open it directly next time from Finder, Spotlight, or the Dock.
+- The `md2html start` command exits immediately without keeping the terminal session open.
+- Drag and drop any `.md` or `.markdown` file anywhere onto the window to render it.
+- The left sidebar lists open files as tabs with a preview snippet. Double-click a tab (or click Rename) to replace its default filename.
+- Click **Download HTML** (or press `⌘S`) to save a standalone HTML file.
+- Running `md2html update` (or re-running the installer) automatically replaces the installed `MD2HTML.app` bundle.
+
 ## Update
 
 When you run a released version, md2html checks GitHub for a newer release and prints a notice if one is available. If the check fails, the command continues normally. Upgrade the current executable with:

@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en"{{if ne .Theme "system"}} data-theme="{{.Theme}}"{{end}}>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="desktop-token" content="{{.Token}}">
+  <title>md2html</title>
+  <link rel="stylesheet" href="/assets/app.css">
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar" id="sidebar">
+      <div class="sidebar-header">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 6.2v11.6" stroke="#fefcf7" stroke-width="2.6"/><path d="M3.5 6.2 9 14.4" stroke="#e4dccb" stroke-width="2.6"/><path d="M9 14.4 13.7 6.2" stroke="#fefcf7" stroke-width="2.6"/><path d="M20.2 12 13.7 17.8" stroke="#7ec296" stroke-width="2.6"/><path d="M13.7 6.2 20.2 12" stroke="#b0e2c0" stroke-width="2.6"/></svg></span>
+          <span class="brand-title">md2html</span>
+        </div>
+        <button type="button" class="btn-icon-label" id="btn-open" title="Open Markdown files (⌘O)">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3.25v9.5M3.25 8h9.5"/></svg>
+          <span>Open</span>
+        </button>
+      </div>
+      <div class="tab-list" id="tab-list" role="tablist" aria-label="Open Markdown files"></div>
+      <div class="sidebar-footer" id="sidebar-footer">
+        <span class="sidebar-footer-text">Drop Markdown anywhere</span>
+        <button type="button" class="btn-footer-icon" id="btn-settings" title="Settings (⌘,)" aria-label="Settings">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 3-.7 2.5-2.5.7-2.5-.7L1.8 8l1.8 1.8v4.4L1.8 16l1.5 2.5 2.5-.7 2.5.7L9 21h6l.7-2.5 2.5-.7 2.5.7 1.5-2.5-1.8-1.8V9.8L22.2 8l-1.5-2.5-2.5.7-2.5-.7L15 3Z"/><circle cx="12" cy="12" r="3"/></svg>
+        </button>
+      </div>
+    </aside>
+    <div class="resizer" id="resizer" role="separator" aria-orientation="vertical" aria-label="Resize sidebar"></div>
+    <main class="main-pane">
+      <header class="toolbar" id="toolbar">
+        <div class="toolbar-nav" id="toolbar-nav" hidden>
+          <button type="button" class="btn-nav" id="btn-back" title="Back" aria-label="Back" disabled>
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3.5 5.5 8l4.5 4.5"/></svg>
+          </button>
+          <button type="button" class="btn-nav" id="btn-forward" title="Forward" aria-label="Forward" disabled>
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5 10.5 8 6 12.5"/></svg>
+          </button>
+        </div>
+        <div class="toolbar-title-wrap">
+          <span class="toolbar-title" id="active-title" title="Double-click to rename">No document open</span>
+          <span class="toolbar-path" id="active-path"></span>
+        </div>
+        <div class="toolbar-actions" id="toolbar-actions" hidden>
+          <button type="button" class="btn-toolbar" id="btn-rename" title="Rename tab">Rename</button>
+          <button type="button" class="btn-toolbar" id="btn-reload" title="Reload from disk">Reload</button>
+          <button type="button" class="btn-primary" id="btn-download" title="Download standalone HTML (⌘S)">
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.5v7.5m0 0-3-3m3 3 3-3M2.5 12.5h11"/></svg>
+            <span>Download HTML</span>
+          </button>
+        </div>
+      </header>
+      <div class="viewer-wrap">
+        <div class="empty-state" id="empty-state">
+          <div class="empty-card">
+            <div class="empty-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 6.2v11.6" stroke="#fefcf7" stroke-width="2.6"/><path d="M3.5 6.2 9 14.4" stroke="#e4dccb" stroke-width="2.6"/><path d="M9 14.4 13.7 6.2" stroke="#fefcf7" stroke-width="2.6"/><path d="M20.2 12 13.7 17.8" stroke="#7ec296" stroke-width="2.6"/><path d="M13.7 6.2 20.2 12" stroke="#b0e2c0" stroke-width="2.6"/></svg></div>
+            <h1>Drop any Markdown file anywhere</h1>
+            <p>Drag <code>.md</code> or <code>.markdown</code> files into any part of this window to render them instantly with syntax highlighting, outlines, and Mermaid diagrams.</p>
+            <button type="button" class="btn-primary btn-lg" id="btn-empty-open">Open File…</button>
+          </div>
+        </div>
+        <iframe id="viewer" class="viewer-frame active" title="Rendered HTML document" hidden></iframe>
+      </div>
+    </main>
+  </div>
+
+  <div class="drop-overlay" id="drop-overlay" aria-hidden="true">
+    <div class="drop-card">
+      <div class="drop-icon" aria-hidden="true">↓</div>
+      <div class="drop-text">Drop Markdown files to open</div>
+      <div class="drop-sub">.md, .markdown, .mdown, .mkd</div>
+    </div>
+  </div>
+
+  <div class="modal-backdrop" id="settings-modal" hidden>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+      <div class="modal-header">
+        <h2 id="settings-title">Settings</h2>
+        <button type="button" class="tab-action-btn" id="btn-settings-close" title="Close (Esc)" aria-label="Close settings">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <section class="settings-section">
+          <div class="settings-label">Appearance</div>
+          <div class="theme-segmented" role="radiogroup" aria-label="Appearance mode">
+            <button type="button" class="theme-option" role="radio" aria-checked="false" data-theme-choice="system">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>
+              <span>System</span>
+            </button>
+            <button type="button" class="theme-option" role="radio" aria-checked="false" data-theme-choice="light">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg>
+              <span>Light</span>
+            </button>
+            <button type="button" class="theme-option" role="radio" aria-checked="false" data-theme-choice="dark">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.9 13.2A9 9 0 0 1 10.8 3.1 9 9 0 1 0 20.9 13.2Z"/></svg>
+              <span>Dark</span>
+            </button>
+          </div>
+        </section>
+        <section class="settings-section">
+          <div class="settings-section-head">
+            <span class="settings-label">Software Update</span>
+            <span class="settings-version" id="settings-version">Version dev</span>
+          </div>
+          <p class="update-status" id="update-status">Check if a newer version of md2html is available.</p>
+          <div class="update-row">
+            <button type="button" class="btn-toolbar" id="btn-check-update">Check for Updates</button>
+            <button type="button" class="btn-primary" id="btn-apply-update" hidden>Update Now</button>
+            <button type="button" class="btn-primary" id="btn-restart-app" hidden>Restart Now</button>
+          </div>
+        </section>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+  <input type="file" id="file-input" accept=".md,.markdown,.mdown,.mkd,text/markdown,text/plain" multiple hidden>
+  <script src="/assets/app.js"></script>
+</body>
+</html>

@@ -12,6 +12,11 @@ var Version = "dev"
 
 var readBuildInfo = debug.ReadBuildInfo
 
+// CurrentVersion returns the resolved md2html version string.
+func CurrentVersion() string {
+	return resolveVersion()
+}
+
 func resolveVersion() string {
 	if Version != "" && Version != "dev" {
 		return Version
