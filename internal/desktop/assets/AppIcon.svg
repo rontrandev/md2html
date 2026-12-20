@@ -1,0 +1,137 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <!-- Primary botanical forest-green squircle gradient (style.css hue 155) -->
+    <linearGradient id="bg-grad" x1="120" y1="100" x2="904" y2="924" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#247a4c"/>
+      <stop offset="48%" stop-color="#165f38"/>
+      <stop offset="100%" stop-color="#073c21"/>
+    </linearGradient>
+
+    <!-- Soft top-left ambient sheen -->
+    <radialGradient id="top-glow" cx="30%" cy="22%" r="65%" fx="30%" fy="22%">
+      <stop offset="0%" stop-color="#3da36c" stop-opacity="0.34"/>
+      <stop offset="55%" stop-color="#1c6f43" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#073c21" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Subtle bottom-right depth vignette -->
+    <radialGradient id="bottom-shade" cx="80%" cy="88%" r="55%" fx="80%" fy="88%">
+      <stop offset="0%" stop-color="#042414" stop-opacity="0.42"/>
+      <stop offset="100%" stop-color="#042414" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Inner rim specular highlight -->
+    <linearGradient id="rim-grad" x1="512" y1="100" x2="512" y2="924" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#b0e2c0" stop-opacity="0.44"/>
+      <stop offset="30%" stop-color="#8bcca1" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#042414" stop-opacity="0.32"/>
+    </linearGradient>
+
+    <!-- Warm ivory paper ribbon gradients -->
+    <linearGradient id="ivory-pillar" x1="266" y1="300" x2="266" y2="720" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#fefcf7"/>
+      <stop offset="100%" stop-color="#e8e0cf"/>
+    </linearGradient>
+
+    <linearGradient id="ivory-descend" x1="266" y1="338" x2="430" y2="586" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#f2ece0"/>
+      <stop offset="55%" stop-color="#dfd6c2"/>
+      <stop offset="100%" stop-color="#ccc1a9"/>
+    </linearGradient>
+
+    <linearGradient id="ivory-ascend" x1="430" y1="586" x2="572" y2="338" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#e5f3e8"/>
+      <stop offset="38%" stop-color="#f8f6f0"/>
+      <stop offset="100%" stop-color="#fefcf7"/>
+    </linearGradient>
+
+    <!-- Mint-sage HTML chevron gradients -->
+    <linearGradient id="mint-upper" x1="572" y1="338" x2="758" y2="512" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#c9efd4"/>
+      <stop offset="55%" stop-color="#9dd8b0"/>
+      <stop offset="100%" stop-color="#82c599"/>
+    </linearGradient>
+
+    <linearGradient id="mint-lower" x1="758" y1="512" x2="572" y2="686" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#65ac80"/>
+      <stop offset="50%" stop-color="#80c498"/>
+      <stop offset="100%" stop-color="#a8dfb9"/>
+    </linearGradient>
+
+    <!-- Soft drop shadow for the macOS squircle -->
+    <filter id="squircle-shadow" x="-15%" y="-15%" width="130%" height="135%">
+      <feDropShadow dx="0" dy="14" stdDeviation="20" flood-color="#052113" flood-opacity="0.34"/>
+    </filter>
+
+    <!-- Crisp lift shadow under the monogram emblem -->
+    <filter id="emblem-shadow" x="-20%" y="-20%" width="140%" height="150%">
+      <feDropShadow dx="0" dy="12" stdDeviation="16" flood-color="#042112" flood-opacity="0.38"/>
+    </filter>
+
+    <!-- Clipped crease shadows so fold shading only hits the ribbon underneath -->
+    <filter id="crease-blur" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="8"/>
+    </filter>
+
+    <clipPath id="squircle-clip">
+      <rect x="100" y="100" width="824" height="824" rx="186" ry="186"/>
+    </clipPath>
+
+    <clipPath id="clip-descend">
+      <path d="M 266 338 L 430 586" stroke="#000" stroke-width="76" stroke-linecap="round"/>
+    </clipPath>
+
+    <clipPath id="clip-ascend">
+      <path d="M 430 586 L 572 338" stroke="#000" stroke-width="76" stroke-linecap="round"/>
+    </clipPath>
+
+    <clipPath id="clip-lower">
+      <path d="M 758 512 L 572 686" stroke="#000" stroke-width="76" stroke-linecap="round"/>
+    </clipPath>
+
+    <clipPath id="clip-pillar">
+      <path d="M 266 338 L 266 686" stroke="#000" stroke-width="76" stroke-linecap="round"/>
+    </clipPath>
+  </defs>
+
+  <!-- Base macOS squircle with outer shadow -->
+  <g filter="url(#squircle-shadow)">
+    <rect x="100" y="100" width="824" height="824" rx="186" ry="186" fill="url(#bg-grad)"/>
+  </g>
+
+  <!-- Ambient lighting overlays clipped cleanly to squircle -->
+  <g clip-path="url(#squircle-clip)">
+    <rect x="100" y="100" width="824" height="824" fill="url(#top-glow)"/>
+    <rect x="100" y="100" width="824" height="824" fill="url(#bottom-shade)"/>
+    <polygon points="100,100 580,100 100,580" fill="#ffffff" opacity="0.035"/>
+  </g>
+
+  <!-- Subtle inner rim highlight -->
+  <rect x="102" y="102" width="820" height="820" rx="184" ry="184" fill="none" stroke="url(#rim-grad)" stroke-width="4"/>
+
+  <!-- Sculpted Origami Ribbon Monogram: M + > (centered at 512, 512) -->
+  <g filter="url(#emblem-shadow)">
+    <!-- 1. Left vertical pillar of M (warm ivory paper) -->
+    <path d="M 266 338 L 266 686" fill="none" stroke="url(#ivory-pillar)" stroke-width="76" stroke-linecap="round"/>
+    <!-- Subtle shadow cast onto pillar by descending fold -->
+    <path d="M 266 338 L 430 586" fill="none" stroke="#163022" stroke-width="78" stroke-linecap="round" opacity="0.16" clip-path="url(#clip-pillar)" filter="url(#crease-blur)"/>
+
+    <!-- 2. Descending left diagonal fold of M (shaded ivory for depth) -->
+    <path d="M 266 338 L 430 586" fill="none" stroke="url(#ivory-descend)" stroke-width="76" stroke-linecap="round"/>
+    <!-- Subtle shadow cast onto descending fold by ascending bridge -->
+    <path d="M 430 586 L 572 338" fill="none" stroke="#163022" stroke-width="82" stroke-linecap="round" opacity="0.22" clip-path="url(#clip-descend)" filter="url(#crease-blur)"/>
+
+    <!-- 3. Ascending right diagonal bridge of M rising to meet the HTML chevron -->
+    <path d="M 430 586 L 572 338" fill="none" stroke="url(#ivory-ascend)" stroke-width="76" stroke-linecap="round"/>
+    <!-- Subtle shadow cast onto ascending bridge by upper mint fold -->
+    <path d="M 572 338 L 758 512" fill="none" stroke="#0c3a21" stroke-width="82" stroke-linecap="round" opacity="0.18" clip-path="url(#clip-ascend)" filter="url(#crease-blur)"/>
+
+    <!-- 4. Lower return facet of the HTML chevron (>) -->
+    <path d="M 758 512 L 572 686" fill="none" stroke="url(#mint-lower)" stroke-width="76" stroke-linecap="round"/>
+    <!-- Subtle shadow cast onto lower facet by upper facet at apex -->
+    <path d="M 572 338 L 758 512" fill="none" stroke="#062e18" stroke-width="82" stroke-linecap="round" opacity="0.24" clip-path="url(#clip-lower)" filter="url(#crease-blur)"/>
+
+    <!-- 5. Upper forward facet of the HTML chevron (>) -->
+    <path d="M 572 338 L 758 512" fill="none" stroke="url(#mint-upper)" stroke-width="76" stroke-linecap="round"/>
+  </g>
+</svg>
